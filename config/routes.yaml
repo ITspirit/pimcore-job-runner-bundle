@@ -1,0 +1,5 @@
+job_runner:
+    resource: '../src/Controller/'
+    type: attribute
+    # below Studio's API (its firewall and session): /pimcore-studio/api by default
+    prefix: '%pimcore_studio_backend.url_prefix%'

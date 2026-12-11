@@ -1,0 +1,234 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Itspirit\JobRunnerBundle;
+
+use Itspirit\JobRunnerBundle\Run\RunFiles;
+use Itspirit\JobRunnerBundle\Run\RunLog;
+use Itspirit\JobRunnerBundle\Run\RunRepository;
+use Pimcore\Model\DataObject\Concrete;
+use Pimcore\Model\Element\ElementInterface;
+use Pimcore\Model\Element\Service as ElementService;
+
+/**
+ * For commands started by the Job Runner: input, progress, messages,
+ * warnings and results of the run. Outside the Job Runner (plain CLI)
+ * runId() is null, input() is empty and everything else does nothing - the
+ * command works the same.
+ *
+ *     public function __construct(private JobContext $job) { parent::__construct(); }
+ *
+ *     $this->job->total(count($ids));
+ *     foreach ($ids as $id) {
+ *         $this->job->message("Product $id");
+ *         // ...
+ *         $this->job->advance();
+ *     }
+ *     $this->job->warning('3 products skipped');   // run ends "finished with errors"
+ *     $this->job->addFile($csv, 'export.csv');     // download in Studio
+ *     $this->job->addElement($asset);              // "open" link in Studio
+ */
+final class JobContext
+{
+    /** Environment variable the Job Runner sets for the command's process. */
+    public const string RUN_ID_VARIABLE = 'JOB_RUNNER_RUN_ID';
+
+    /** Warnings kept in the run (all are counted and written to the log). */
+    public const int MAX_WARNINGS = 100;
+
+    /** Progress and message are written at most this often (seconds). */
+    private const float FLUSH_INTERVAL = 1.0;
+
+    private int $total = 0;
+
+    private int $done = 0;
+
+    /** Not yet written: a new total, steps done, message, warnings, results. */
+    private ?int $newTotal = null;
+
+    private int $advanced = 0;
+
+    private ?string $message = null;
+
+    /** @var list<string> */
+    private array $warnings = [];
+
+    /** @var list<array<string, mixed>> */
+    private array $artifacts = [];
+
+    private bool $dirty = false;
+
+    private float $flushed = 0.0;
+
+    public function __construct(
+        private readonly RunRepository $runs,
+        private readonly RunLog $log,
+        private readonly RunFiles $files,
+        private readonly ?int $boundRunId = null,
+        /** @var array<string, mixed>|null */
+        private readonly ?array $boundValues = null,
+    ) {
+    }
+
+    public function __destruct()
+    {
+        $this->flush();
+    }
+
+    /**
+     * A context for the run - for job classes, which run inside the worker
+     * (ADR-0008); $values are what input() returns.
+     *
+     * @param array<string, mixed>|null $values
+     */
+    public function forRun(int $runId, ?array $values = null): self
+    {
+        return new self($this->runs, $this->log, $this->files, $runId, $values);
+    }
+
+    public function runId(): ?int
+    {
+        if (null !== $this->boundRunId) {
+            return $this->boundRunId;
+        }
+        $id = getenv(self::RUN_ID_VARIABLE);
+
+        return false === $id || '' === $id ? null : (int) $id;
+    }
+
+    /**
+     * Field values of the input object as they were at the start, normalized
+     * like Pimcore's normalizer does (relations as {type, id}, localized
+     * fields by language); the start form values for jobs without input class;
+     * for job classes the values that apply (defaults, fixed values, element
+     * ids, paths of uploads).
+     *
+     * @return array<string, mixed>
+     */
+    public function input(): array
+    {
+        if (null !== $this->boundValues) {
+            return $this->boundValues;
+        }
+        $context = $this->context();
+
+        return $context['input']['values'] ?? $context['values'] ?? [];
+    }
+
+    /** The input object itself (current state), null without one. */
+    public function inputObject(): ?Concrete
+    {
+        $id = $this->context()['input']['id'] ?? null;
+        $object = null === $id ? null : Concrete::getById($id);
+
+        return $object instanceof Concrete ? $object : null;
+    }
+
+    /** Whether the run was cancelled - long steps of job classes should stop then. */
+    public function cancelled(): bool
+    {
+        return null !== $this->runId() && 'cancelled' === ($this->runs->get($this->runId())['state'] ?? null);
+    }
+
+    /** Number of steps; resets the progress (progress bar in Studio). */
+    public function total(int $total): void
+    {
+        $this->total = $this->newTotal = max(0, $total);
+        $this->done = $this->advanced = 0;
+        $this->changed();
+    }
+
+    public function advance(int $steps = 1): void
+    {
+        $this->done += $steps;
+        $this->advanced += $steps;
+        $this->changed($this->total > 0 && $this->done >= $this->total);
+    }
+
+    /** What the job is doing right now (shown above the progress bar). */
+    public function message(string $message): void
+    {
+        $this->message = $message;
+        $this->changed();
+    }
+
+    /** A line in the run's log (commands can simply write to their output). */
+    public function log(string $line): void
+    {
+        if (null !== $this->runId()) {
+            $this->log->append($this->runId(), $line);
+        }
+    }
+
+    /**
+     * Something went wrong but the job goes on: written to the log, listed in
+     * Studio, and the run ends as "finished with errors" instead of
+     * "finished" (a failing exit code still makes it "failed").
+     */
+    public function warning(string $warning): void
+    {
+        if (null === $this->runId()) {
+            return;
+        }
+        $this->warnings[] = $warning;
+        $this->log->append($this->runId(), 'Warning: '.$warning, true);
+        $this->changed(true);
+    }
+
+    /** Offers a copy of the file as download of the run. */
+    public function addFile(string $path, ?string $name = null, ?string $label = null): void
+    {
+        if (null === $this->runId()) {
+            return;
+        }
+        $stored = $this->files->store($this->runId(), $path, $name);
+        $this->artifacts[] = ['type' => 'file', 'name' => $stored, 'label' => $label ?? $stored, 'size' => (int) filesize($path)];
+        $this->changed(true);
+    }
+
+    /** Links an element (e.g. a created asset) to the run, opened from Studio. */
+    public function addElement(ElementInterface $element, ?string $label = null): void
+    {
+        if (null === $this->runId()) {
+            return;
+        }
+        $this->artifacts[] = [
+            'type' => ElementService::getElementType($element),
+            'id' => (int) $element->getId(),
+            'label' => $label ?? $element->getRealFullPath(),
+        ];
+        $this->changed(true);
+    }
+
+    /**
+     * Writes what is pending (also on destruction) - adding to what others
+     * wrote, several workers report on the same run (RunRepository::report()).
+     */
+    public function flush(): void
+    {
+        if (!$this->dirty || null === $this->runId()) {
+            return;
+        }
+        $this->runs->report($this->runId(), $this->newTotal, $this->advanced, $this->message, $this->warnings, $this->artifacts, self::MAX_WARNINGS);
+        $this->newTotal = $this->message = null;
+        $this->advanced = 0;
+        $this->warnings = $this->artifacts = [];
+        $this->dirty = false;
+        $this->flushed = microtime(true);
+    }
+
+    private function changed(bool $now = false): void
+    {
+        $this->dirty = true;
+        if ($now || microtime(true) - $this->flushed >= self::FLUSH_INTERVAL) {
+            $this->flush();
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function context(): array
+    {
+        return null === $this->runId() ? [] : ($this->runs->context($this->runId()) ?? []);
+    }
+}

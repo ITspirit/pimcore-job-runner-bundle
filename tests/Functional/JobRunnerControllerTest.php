@@ -1,0 +1,401 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Itspirit\JobRunnerBundle\Tests\Functional;
+
+use Itspirit\JobRunnerBundle\Controller\JobRunnerController;
+use Itspirit\JobRunnerBundle\Definition\JobDefinition;
+use Itspirit\JobRunnerBundle\Definition\JobDefinitionRepository;
+use Itspirit\JobRunnerBundle\DependencyInjection\Configuration;
+use Itspirit\JobRunnerBundle\Execution\CommandCatalog;
+use Itspirit\JobRunnerBundle\Execution\JobStarter;
+use Itspirit\JobRunnerBundle\Installer;
+use Itspirit\JobRunnerBundle\Run\RunFiles;
+use Itspirit\JobRunnerBundle\Run\RunLog;
+use Itspirit\JobRunnerBundle\Run\RunRepository;
+use Pimcore\Db;
+use Pimcore\Model\DataObject;
+use Pimcore\Model\User as PimcoreUser;
+use Pimcore\Security\User\User;
+use Pimcore\Test\KernelTestCase;
+use Symfony\Component\Config\Definition\Processor;
+use Symfony\Component\DependencyInjection\Container;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
+use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
+
+/** Studio API of the Job Runner: permissions, start form, presets, run again, input objects (bundle ADR 0002/0003). */
+final class JobRunnerControllerTest extends KernelTestCase
+{
+    private const string JOB_NAME = 'job-runner-controller-test';
+
+    private const string SELECTION_FOLDER = '/job-runner-selection-test';
+
+    private ?PimcoreUser $user = null;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        self::bootKernel();
+        $this->cleanUp();
+        TestClass::ensure();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->cleanUp();
+        parent::tearDown();
+    }
+
+    public function testViewersSeeButCannotStartOrDefine(): void
+    {
+        $controller = $this->controller([Installer::VIEW]);
+        (new JobDefinitionRepository())->save(JobDefinition::fromArray('viewer-test', ['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'arguments' => '--secret=1', 'parameters' => ['greeting' => ['value' => 'token', 'fixed' => true]], 'loggers' => [['type' => 'email', 'to' => ['ops@example.com']]]]));
+
+        self::assertSame(['execute' => false, 'define' => false, 'admin' => false], $this->json($controller->definitions())['permissions']);
+        // fixed arguments and values, e-mail addresses and access lists only for who defines jobs
+        $seen = array_column($this->json($controller->definitions())['definitions'], null, 'id')['viewer-test'];
+        self::assertSame(['', [], []], [$seen['arguments'], $seen['parameters'], $seen['loggers']]);
+        self::assertSame('--secret=1', array_column($this->json($this->controller([Installer::VIEW, Installer::DEFINE], name: self::JOB_NAME.'-2')->definitions())['definitions'], null, 'id')['viewer-test']['arguments']);
+        foreach ([
+            fn () => $controller->start(new Request(), 'x'),
+            fn () => $controller->saveDefinition($this->request(['name' => 'x'])),
+            fn () => $controller->form('x'),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Allowed without permission');
+            } catch (AccessDeniedHttpException) {
+            }
+        }
+    }
+
+    public function testStartFormPresetsAndRunAgain(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE]);
+        $id = $this->json($controller->saveDefinition($this->request([
+            'name' => self::JOB_NAME,
+            'command' => 'job-runner:demo',
+            'maxParallel' => 0,
+            'arguments' => '--seconds=0',
+            'parameters' => ['seconds' => ['fixed' => true], 'greeting' => ['label' => 'Greeting', 'value' => 'Hi']],
+        ])))['id'];
+
+        $form = $this->json($controller->form($id));
+        self::assertSame(['greeting', 'tag', 'warn', 'fail'], array_column($form['parameters'], 'name'));
+        self::assertSame(['Greeting', 'Hi'], [$form['parameters'][0]['label'], $form['parameters'][0]['default']]);
+
+        $invalid = $controller->savePreset($this->request(['name' => 'Bad', 'values' => ['nope' => 1]]), $id);
+        self::assertSame(400, $invalid->getStatusCode());
+        self::assertSame(['message' => 'job-runner.error.parameter-unknown', 'params' => ['name' => 'nope']], $this->json($invalid));
+        self::assertSame([['name' => 'Tagged', 'values' => ['tag' => ['x']]]], $this->json($controller->savePreset($this->request(['name' => 'Tagged', 'values' => ['tag' => ['x']]]), $id)));
+
+        $run = $this->json($controller->start($this->request(['values' => ['tag' => ['x']]]), $id))['run'];
+        $again = $this->json($controller->rerun($run))['run'];
+        self::assertNotSame($run, $again);
+        self::assertEquals(['tag' => ['x']], $this->json($controller->run(new Request(), $again))['values']);
+        self::assertSame('job-runner:demo --seconds=0 --tag=x -- Hi', $this->json($controller->run(new Request(), $again))['command']);
+    }
+
+    public function testInputObjectsAreCreatedInTheJobsFolderAndOffered(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], admin: true);
+        $id = $this->json($controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo',
+            'maxParallel' => 0, 'inputClass' => TestClass::NAME])))['id'];
+
+        $input = $this->json($controller->createInput($this->request(['key' => 'Mine']), $id));
+
+        self::assertSame(JobRunnerController::INPUT_FOLDER.'/'.self::JOB_NAME.'/Mine', $input['path']);
+        $form = $this->json($controller->form($id));
+        self::assertSame([], $form['parameters']);
+        self::assertContains($input['id'], array_column($form['inputs'], 'id'));
+        self::assertSame('job-runner.error.input-incomplete', $this->json($controller->start($this->request(['input' => $input['id']]), $id))['message']);
+        self::assertSame([['id' => $id, 'name' => self::JOB_NAME, 'inputClass' => TestClass::NAME]], array_values(array_filter($this->json($controller->inputJobs()), static fn (array $job) => $job['id'] === $id)));
+    }
+
+    public function testAccessPerJobLimitsWhoSeesAndStartsJobsAndRuns(): void
+    {
+        $role = PimcoreUser\Role::create(['parentId' => 0, 'name' => self::JOB_NAME]);
+        $definer = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], roles: [(int) $role->getId()]);
+        $limited = $this->json($definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'access' => ['execute' => [$role->getId()]]])))['id'];
+        $open = $this->json($definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'arguments' => '--seconds=0'])))['id'];
+        $limitedRun = $this->json($definer->start(new Request(), $limited))['run'];
+
+        $outsider = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2');
+        $visible = array_column($this->json($outsider->definitions())['definitions'], 'id');
+        self::assertContains($open, $visible);
+        self::assertNotContains($limited, $visible);
+        $ownRun = $this->json($outsider->start(new Request(), $open))['run'];
+        $runs = array_column($this->json($outsider->runs(new Request()))['runs'], 'id');
+        self::assertContains($ownRun, $runs);
+        self::assertNotContains($limitedRun, $runs);
+        // pages: limit/offset, total of all visible runs
+        $page = $this->json($outsider->runs(new Request(['limit' => 1, 'offset' => 0])));
+        self::assertSame(\count($runs), $page['total']);
+        self::assertSame([$runs[0]], array_column($page['runs'], 'id'));
+        self::assertCount(\count($runs) - 1, $this->json($outsider->runs(new Request(['limit' => 100, 'offset' => 1])))['runs']);
+        foreach ([fn () => $outsider->start(new Request(), $limited), fn () => $outsider->rerun($limitedRun)] as $call) {
+            try {
+                $call();
+                self::fail('Started without access');
+            } catch (AccessDeniedHttpException) {
+            }
+        }
+        try {
+            $outsider->run(new Request(), $limitedRun);
+            self::fail('Run of a hidden job shown');
+        } catch (NotFoundHttpException) {
+        }
+
+        $member = $this->controller([Installer::VIEW, Installer::EXECUTE], roles: [(int) $role->getId()], name: self::JOB_NAME.'-2');
+        $definitions = array_column($this->json($member->definitions())['definitions'], null, 'id');
+        self::assertTrue($definitions[$limited]['canExecute']);
+        self::assertIsInt($this->json($member->start(new Request(), $limited))['run']);
+    }
+
+    public function testConfiguredJobsAreReadOnlyAndJobsMoveByExportAndImport(): void
+    {
+        $configured = ['configured-test' => ['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'loggers' => [['type' => 'notification', 'recipients' => ['admin']]], 'access' => ['execute' => ['admin']]]];
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], configured: $configured);
+        $admin = (int) PimcoreUser::getByName('admin')?->getId();
+
+        $definition = array_column($this->json($controller->definitions())['definitions'], null, 'id')['configured-test'];
+        self::assertTrue($definition['readOnly']);
+        self::assertSame([$admin], $definition['loggers'][0]['recipients']);
+        foreach ([
+            fn () => $controller->saveDefinition($this->request(['name' => 'x', 'command' => 'job-runner:demo']), 'configured-test'),
+            fn () => $controller->deleteDefinition('configured-test'),
+            fn () => $controller->savePreset($this->request(['name' => 'p', 'values' => []]), 'configured-test'),
+            fn () => $controller->importDefinitions($this->request(['id' => 'configured-test', 'name' => 'x', 'command' => 'job-runner:demo'])),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Configured job changed');
+            } catch (ConflictHttpException $e) {
+                self::assertSame('job-runner.error.read-only', $e->getMessage());
+            }
+        }
+
+        $export = $this->json($controller->exportDefinition('configured-test'));
+        self::assertSame(['admin'], $export['loggers'][0]['recipients']);
+        self::assertSame(['view' => [], 'execute' => ['admin']], $export['access']);
+        self::assertArrayNotHasKey('readOnly', $export);
+
+        $export['loggers'][0]['recipients'][] = 'no-such-user';
+        $result = $this->json($controller->importDefinitions($this->request([['id' => 'imported-test'] + $export])));
+        self::assertSame(['imported' => [self::JOB_NAME], 'unknown' => ['no-such-user']], $result);
+        $imported = (new JobDefinitionRepository())->get('imported-test');
+        self::assertNotNull($imported);
+        self::assertFalse($imported->readOnly);
+        self::assertSame([$admin], $imported->loggers[0]['recipients'] ?? null);
+        self::assertSame([$admin], $imported->access['execute']);
+        (new JobDefinitionRepository())->delete('imported-test');
+    }
+
+    public function testContextJobsUploadsAndStartingForAnElement(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], admin: true);
+        try {
+            $controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo-parameters', 'context' => ['types' => ['object'], 'parameter' => 'nope']]));
+            self::fail('Saved with unknown context parameter');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.context-parameter', $e->getMessage());
+        }
+        $id = $this->json($controller->saveDefinition($this->request([
+            'name' => self::JOB_NAME, 'command' => 'job-runner:demo-parameters', 'maxParallel' => 0,
+            'context' => ['types' => ['object'], 'parameter' => 'element'], 'parameters' => ['mode' => ['value' => 'full']],
+        ])))['id'];
+
+        self::assertContains($id, array_column($this->json($controller->contextJobs()), 'id'));
+
+        $run = $this->json($controller->start($this->request(['element' => ['type' => 'object', 'id' => 1]]), $id))['run'];
+        self::assertSame('/', $this->json($controller->run(new Request(), $run))['element']['path']);
+
+        $file = (string) tempnam(sys_get_temp_dir(), 'job-runner-upload');
+        file_put_contents($file, 'x');
+        $request = new Request();
+        $request->files->set('file', new UploadedFile($file, 'list.csv', null, null, true));
+        $upload = $this->json($controller->upload($request));
+        self::assertSame('list.csv', $upload['name']);
+        self::assertNotNull(\Pimcore::getContainer()->get(RunFiles::class)->uploadPath($upload['token']));
+        @unlink($file);
+    }
+
+    public function testAdminsDeleteEndedRunsByStateJobAndAge(): void
+    {
+        try {
+            $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE])->deleteRuns($this->request(['states' => ['finished']]));
+            self::fail('Deleted without job_runner_admin');
+        } catch (AccessDeniedHttpException) {
+        }
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE, Installer::ADMIN]);
+        try {
+            $controller->deleteRuns($this->request(['states' => []]));
+            self::fail('Deleted without states');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.states-missing', $e->getMessage());
+        }
+
+        $id = $this->json($controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0])))['id'];
+        $definition = (new JobDefinitionRepository())->get($id) ?? self::fail('not saved');
+        $runs = [UnqueuedAgent::starter()->start($definition, null), UnqueuedAgent::starter()->start($definition, null), UnqueuedAgent::starter()->start($definition, null)];
+        $db = Db::get();
+        $db->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'finished', modificationDate = ? WHERE id = ?", [time() - 5 * 86400, $runs[0]]);
+        $db->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'finished' WHERE id = ?", [$runs[1]]);
+        $db->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'failed' WHERE id = ?", [$runs[2]]);
+
+        self::assertSame(['deleted' => 1], $this->json($controller->deleteRuns($this->request(['states' => ['finished'], 'definition' => $id, 'days' => 3]))));
+        self::assertSame(['deleted' => 1], $this->json($controller->deleteRuns($this->request(['states' => ['finished', 'cancelled'], 'definition' => $id]))));
+        $repository = new RunRepository($db);
+        self::assertNull($repository->get($runs[1]));
+        self::assertNotNull($repository->get($runs[2]));
+        $repository->delete($runs[2]);
+    }
+
+    public function testSidebarIconsAreOnByDefaultAndToldToStudio(): void
+    {
+        self::assertSame(['left' => true, 'right' => true], \Pimcore::getContainer()?->getParameter('job_runner.sidebar_icons'));
+        self::assertSame(['left' => true, 'right' => true], $this->json($this->controller([Installer::VIEW])->definitions())['sidebarIcons']);
+        $processed = (new Processor())->processConfiguration(new Configuration(), [['sidebar_icons' => ['left' => false]]]);
+        self::assertSame(['left' => false, 'right' => true], $processed['sidebar_icons']);
+    }
+
+    public function testCronExpressionsAreChecked(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::DEFINE]);
+        $valid = $this->json($controller->cron(new Request(['expression' => ' 0 3 * * * '])));
+        self::assertTrue($valid['valid']);
+        self::assertCount(3, $valid['next']);
+        self::assertSame('03:00', date('H:i', $valid['next'][0]));
+        self::assertSame(['valid' => false, 'next' => []], $this->json($controller->cron(new Request(['expression' => '61 * * *']))));
+    }
+
+    public function testLoggersAreCheckedOnSave(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], logChannels: ['app', 'job_runner']);
+        foreach ([
+            'job-runner.error.email-missing' => ['type' => 'email', 'to' => []],
+            'job-runner.error.email-invalid' => ['type' => 'email', 'to' => ['no mail']],
+            'job-runner.error.log-channel' => ['type' => 'monolog', 'channel' => 'nope'],
+        ] as $error => $logger) {
+            try {
+                $controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'loggers' => [$logger]]));
+                self::fail('Saved: '.$error);
+            } catch (BadRequestHttpException $e) {
+                self::assertSame($error, $e->getMessage());
+            }
+        }
+        self::assertSame(['app', 'job_runner'], $this->json($controller->logChannels()));
+        $id = $this->json($controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'loggers' => [['type' => 'monolog', 'channel' => 'job_runner']]])))['id'];
+        self::assertSame('job_runner', (new JobDefinitionRepository())->get($id)?->loggers[0]['channel'] ?? null);
+    }
+
+    public function testJobClassesStartForTheObjectsSelectedInAListing(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], admin: true);
+        try {
+            $controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'selection' => ['enabled' => true]]));
+            self::fail('Saved a command for selections');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.selection-job-only', $e->getMessage());
+        }
+        $id = $this->json($controller->saveDefinition($this->request([
+            'name' => self::JOB_NAME, 'command' => 'job-runner:demo-job', 'maxParallel' => 0,
+            'selection' => ['enabled' => true, 'classes' => [TestClass::NAME]],
+        ])))['id'];
+        self::assertContains(['id' => $id, 'name' => self::JOB_NAME, 'classes' => [TestClass::NAME]], $this->json($controller->selectionJobs()));
+
+        $folder = DataObject\Service::createFolderByPath(self::SELECTION_FOLDER);
+        $ids = [];
+        foreach (['a', 'b'] as $key) {
+            $plant = TestClass::create($folder, $key, $key);
+            $ids[] = (int) $plant->getId();
+        }
+
+        $response = $controller->start($this->request(['selection' => $ids, 'values' => ['folder' => '/']]), $id);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $run = $this->json($response)['run'];
+        $context = \Pimcore::getContainer()->get(RunRepository::class)->context($run);
+        self::assertSame($ids, $context['selection']);
+        self::assertEquals(['total' => 4], $context['progress']); // prepare + 2 selected objects + finish, not elements()
+        $again = $this->json($controller->rerun($run))['run'];
+        self::assertSame($ids, \Pimcore::getContainer()->get(RunRepository::class)->context($again)['selection']);
+
+        // only objects of the job's classes
+        $response = $controller->start($this->request(['selection' => [$folder->getId()], 'values' => ['folder' => '/']]), $id);
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame('job-runner.error.selection-invalid', $this->json($response)['message']);
+    }
+
+    /**
+     * @param list<string>                        $permissions
+     * @param list<int>                           $roles
+     * @param array<string, array<string, mixed>> $configured  definitions of the configuration
+     * @param list<string>                        $logChannels
+     */
+    private function controller(array $permissions, bool $admin = false, array $roles = [], string $name = self::JOB_NAME, array $configured = [], array $logChannels = []): JobRunnerController
+    {
+        $pimcoreUser = PimcoreUser::getByName($name) ?? PimcoreUser::create(['parentId' => 0, 'name' => $name, 'active' => true, 'admin' => $admin]);
+        $pimcoreUser->setPermissions($permissions);
+        $pimcoreUser->setRoles($roles);
+        $pimcoreUser->save();
+        $this->user ??= $pimcoreUser;
+        $user = new User($pimcoreUser);
+        $tokenStorage = new TokenStorage();
+        $tokenStorage->setToken(new UsernamePasswordToken($user, 'test', $user->getRoles()));
+        $container = new Container();
+        $container->set('security.token_storage', $tokenStorage);
+        $starter = UnqueuedAgent::starter();
+        $service = static fn (string $class) => \Pimcore::getContainer()->get($class);
+        $controller = new JobRunnerController(
+            new JobDefinitionRepository($configured),
+            $service(CommandCatalog::class),
+            $starter,
+            $service(RunRepository::class),
+            $service(RunLog::class),
+            $service(RunFiles::class),
+            (new \ReflectionProperty(JobStarter::class, 'agent'))->getValue($starter),
+            $logChannels,
+        );
+        $controller->setContainer($container);
+
+        return $controller;
+    }
+
+    /** @param array<mixed> $data */
+    private function request(array $data): Request
+    {
+        return new Request([], [], [], [], [], [], json_encode($data, \JSON_THROW_ON_ERROR));
+    }
+
+    /** @return array<mixed> */
+    private function json(JsonResponse $response): array
+    {
+        return json_decode((string) $response->getContent(), true, 512, \JSON_THROW_ON_ERROR);
+    }
+
+    private function cleanUp(): void
+    {
+        $repository = new JobDefinitionRepository();
+        foreach ($repository->all() as $definition) {
+            if (self::JOB_NAME === $definition->name) {
+                $repository->delete($definition->id);
+                Db::get()->executeStatement("DELETE FROM generic_execution_engine_job_run WHERE executionContext = 'job_runner' AND JSON_UNQUOTE(JSON_EXTRACT(context, '$.definition')) = ?", [$definition->id]);
+            }
+        }
+        DataObject::getByPath(JobRunnerController::INPUT_FOLDER.'/'.self::JOB_NAME)?->delete();
+        DataObject::getByPath(self::SELECTION_FOLDER)?->delete();
+        PimcoreUser::getByName(self::JOB_NAME)?->delete();
+        PimcoreUser::getByName(self::JOB_NAME.'-2')?->delete();
+        PimcoreUser\Role::getByName(self::JOB_NAME)?->delete();
+        Db::get()->executeStatement("DELETE FROM generic_execution_engine_job_run WHERE executionContext = 'job_runner' AND JSON_UNQUOTE(JSON_EXTRACT(context, '$.definition')) = 'configured-test'");
+        $this->user = null;
+    }
+}

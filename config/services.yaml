@@ -1,0 +1,96 @@
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+
+    Itspirit\JobRunnerBundle\Installer:
+        public: true
+        arguments:
+            $bundle: "@=service('kernel').getBundle('JobRunnerBundle')"
+
+    Itspirit\JobRunnerBundle\Controller\:
+        resource: '../src/Controller'
+        tags: ['controller.service_arguments']
+
+    Itspirit\JobRunnerBundle\Controller\JobRunnerController:
+        tags: ['controller.service_arguments']
+        arguments:
+            $sidebarIcons: '%job_runner.sidebar_icons%'
+
+    Itspirit\JobRunnerBundle\Command\StartCommand: ~
+
+    Itspirit\JobRunnerBundle\Command\DemoCommand: ~
+
+    Itspirit\JobRunnerBundle\Command\DemoParametersCommand: ~
+
+    Itspirit\JobRunnerBundle\Job\DemoJob: ~
+
+    Itspirit\JobRunnerBundle\Definition\JobDefinitionRepository:
+        public: true
+        arguments:
+            $configured: '%job_runner.definitions%'
+
+    Itspirit\JobRunnerBundle\Execution\CommandCatalog:
+        public: true
+        arguments:
+            $allowedCommands: '%job_runner.allowed_commands%'
+            $optionProviders: !tagged_locator { tag: job_runner.parameter_options }
+            $jobs: !tagged_locator { tag: job_runner.job, index_by: name }
+            $actions: '%job_runner.actions%'
+
+    Itspirit\JobRunnerBundle\Execution\JobStarter:
+        public: true
+
+    Itspirit\JobRunnerBundle\Execution\RunActionHandler:
+        public: true
+
+    Itspirit\JobRunnerBundle\Execution\FollowUpStarter:
+        public: true
+
+    Itspirit\JobRunnerBundle\Execution\RunCommandHandler:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    Itspirit\JobRunnerBundle\Execution\RunJobStepHandler:
+        public: true
+
+    Itspirit\JobRunnerBundle\Run\RunLog:
+        public: true
+        arguments:
+            $logDir: '%kernel.logs_dir%'
+
+    Itspirit\JobRunnerBundle\Run\RunRepository:
+        public: true
+
+    Itspirit\JobRunnerBundle\Run\RunFiles:
+        public: true
+        arguments:
+            $dir: '%kernel.project_dir%/var/job-runner'
+
+    Itspirit\JobRunnerBundle\JobContext:
+        public: true
+
+    Itspirit\JobRunnerBundle\EventSubscriber\WorkerSubscriber:
+        public: true
+
+    Itspirit\JobRunnerBundle\Webpack\WebpackEntryPointProvider:
+        tags:
+            - { name: pimcore_studio_ui.webpack_entry_point_provider }
+
+    Itspirit\JobRunnerBundle\Run\RunNotifier:
+        public: true
+        arguments:
+            # Entries in the application logger only if its bundle is enabled
+            $applicationLogger: '@?Pimcore\Bundle\ApplicationLoggerBundle\ApplicationLogger'
+
+    Itspirit\JobRunnerBundle\Maintenance\MaintenanceTask:
+        public: true
+        arguments:
+            $keepDays: '%job_runner.keep_days%'
+        tags:
+            - { name: pimcore.maintenance.task, type: job_runner }
+
+    Itspirit\JobRunnerBundle\Schedule\:
+        resource: '../src/Schedule'
+        public: true

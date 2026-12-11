@@ -1,0 +1,45 @@
+{
+  "name": "itspirit/pimcore-job-runner-bundle",
+  "description": "Job Runner for Pimcore Studio: define, start, schedule and monitor background jobs (console commands) with generated input forms, live progress and logs.",
+  "type": "pimcore-bundle",
+  "license": "MIT",
+  "homepage": "https://github.com/itspirit/pimcore-job-runner-bundle",
+  "support": {
+    "issues": "https://github.com/itspirit/pimcore-job-runner-bundle/issues",
+    "source": "https://github.com/itspirit/pimcore-job-runner-bundle"
+  },
+  "authors": [
+    {
+      "name": "SP Consult GmbH",
+      "homepage": "https://github.com/itspirit"
+    }
+  ],
+  "keywords": [
+    "pimcore",
+    "pimcore-studio",
+    "jobs",
+    "background-jobs",
+    "process-manager",
+    "cron"
+  ],
+  "require": {
+    "php": "^8.4",
+    "dragonmantank/cron-expression": "^3.4",
+    "pimcore/pimcore": "^2026.3",
+    "pimcore/studio-backend-bundle": "^2026.3",
+    "pimcore/studio-ui-bundle": "^2026.3",
+    "symfony/http-client": "^7.4",
+    "symfony/lock": "^7.4",
+    "symfony/scheduler": "^7.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "Itspirit\\JobRunnerBundle\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Itspirit\\JobRunnerBundle\\Tests\\": "tests/"
+    }
+  }
+}

@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Studio plugin
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: assets/studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: assets/studio/package-lock.json
+      - run: npm ci
+      - run: npm run check-types
+      - run: npm run build
+      - name: Committed plugin archive (build-dist) matches the sources
+        run: test -z "$(git status --porcelain -- ../../build-dist)" || { git status -- ../../build-dist; exit 1; }
+
+  php:
+    # The test app is a Pimcore skeleton with this bundle (tests/ci/setup-app.sh). Lint, phpstan and
+    # unit tests always run; the functional tests need a registered Pimcore product (repository
+    # secrets PIMCORE_ENCRYPTION_SECRET, PIMCORE_INSTANCE_IDENTIFIER, PIMCORE_PRODUCT_KEY) and are
+    # skipped without them (e.g. pull requests from forks).
+    name: PHP ${{ matrix.php }} / ${{ matrix.db }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5']
+        db: ['mysql:8.4', 'mariadb:10.11', 'mariadb:11.4']
+    services:
+      db:
+        image: ${{ matrix.db }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: pimcore
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: pimcore
+        ports: ['3306:3306']
+      opensearch:
+        image: opensearchproject/opensearch:2
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: 'true'
+          DISABLE_INSTALL_DEMO_CONFIG: 'true'
+          OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ['9200:9200']
+    env:
+      APP_DIR: ${{ runner.temp }}/app
+      DATABASE_URL: mysql://root:root@127.0.0.1:3306/pimcore
+      PIMCORE_OPENSEARCH_DSN: opensearch://127.0.0.1:9200?ssl=false
+      PIMCORE_ENCRYPTION_SECRET: ${{ secrets.PIMCORE_ENCRYPTION_SECRET }}
+      PIMCORE_INSTANCE_IDENTIFIER: ${{ secrets.PIMCORE_INSTANCE_IDENTIFIER }}
+      PIMCORE_PRODUCT_KEY: ${{ secrets.PIMCORE_PRODUCT_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: bundle
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: bcmath, exif, gd, intl, mysqli, pdo_mysql, sodium, zip
+          coverage: none
+          tools: composer:v2
+      - name: Database server version
+        run: |
+          db='${{ matrix.db }}'
+          case "$db" in mariadb:*) v="mariadb-${db#mariadb:}.0" ;; *) v="${db#mysql:}.0" ;; esac
+          echo "DB_SERVER_VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ matrix.php }}-${{ github.run_id }}
+          restore-keys: composer-${{ matrix.php }}-
+      - name: Test app
+        run: bundle/tests/ci/setup-app.sh
+      - name: Code style
+        working-directory: ${{ env.APP_DIR }}
+        run: vendor/bin/php-cs-fixer check --config="$GITHUB_WORKSPACE/bundle/.php-cs-fixer.dist.php" --diff
+      - name: phpstan
+        working-directory: ${{ env.APP_DIR }}
+        run: vendor/bin/phpstan analyse --no-progress -c "$GITHUB_WORKSPACE/bundle/phpstan.neon.dist"
+      - name: Unit tests
+        working-directory: ${{ env.APP_DIR }}
+        run: vendor/bin/phpunit -c "$GITHUB_WORKSPACE/bundle/phpunit.xml.dist" --testsuite Unit
+      - name: Functional tests
+        if: env.PIMCORE_PRODUCT_KEY != ''
+        working-directory: ${{ env.APP_DIR }}
+        run: vendor/bin/phpunit -c "$GITHUB_WORKSPACE/bundle/phpunit.xml.dist" --testsuite Functional

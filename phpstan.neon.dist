@@ -1,0 +1,11 @@
+# Run from the test app (tests/ci/setup-app.sh): vendor/bin/phpstan analyse -c <bundle>/phpstan.neon.dist
+parameters:
+    level: 5
+    paths:
+        - src
+        - tests
+    excludePaths:
+        - tests/ci
+    bootstrapFiles:
+        - tests/bootstrap.php
+    reportUnmatchedIgnoredErrors: true

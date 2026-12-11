@@ -1,0 +1,6 @@
+# Extracted from build-dist/build-*.zip by Studio's cache warmer (public/studio itself
+# must exist, the extractor does not create it).
+/public/studio/build/
+/public/studio/.studio-build-extract.lock
+/assets/studio/node_modules/
+/.phpunit.cache/
