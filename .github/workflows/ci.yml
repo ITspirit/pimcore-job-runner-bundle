@@ -62,13 +62,15 @@ jobs:
           OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
         ports: ['9200:9200']
     env:
-      APP_DIR: ${{ runner.temp }}/app
       DATABASE_URL: mysql://root:root@127.0.0.1:3306/pimcore
       PIMCORE_OPENSEARCH_DSN: opensearch://127.0.0.1:9200?ssl=false
       PIMCORE_ENCRYPTION_SECRET: ${{ secrets.PIMCORE_ENCRYPTION_SECRET }}
       PIMCORE_INSTANCE_IDENTIFIER: ${{ secrets.PIMCORE_INSTANCE_IDENTIFIER }}
       PIMCORE_PRODUCT_KEY: ${{ secrets.PIMCORE_PRODUCT_KEY }}
     steps:
+      # runner.* is not available in a job's env, only in steps
+      - name: App directory
+        run: echo "APP_DIR=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           path: bundle
