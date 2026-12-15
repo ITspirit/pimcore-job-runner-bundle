@@ -4,3 +4,21 @@
 /public/studio/.studio-build-extract.lock
 /assets/studio/node_modules/
 /.phpunit.cache/
+
+# IDEs and editors
+/.idea/
+*.iml
+/.vscode/
+/.history/
+/.fleet/
+/.zed/
+/.nova/
+/.vs/
+/nbproject/
+/.project
+/.settings/
+/.buildpath
+
+# Claude Code (local only)
+/CLAUDE.md
+/.claude/
