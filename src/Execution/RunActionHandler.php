@@ -11,10 +11,12 @@ use Pimcore\Bundle\GenericExecutionEngineBundle\Model\JobRunStates;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
 
 /**
  * Sends a webhook or dispatches a message of the configuration (ADR-0009).
- * A webhook answered with a status other than 2xx fails the run; a message
+ * A webhook answered with a status other than 2xx fails the run - its URL is
+ * logged without credentials and query, its answer only with log_response; a message
  * ends the run when it is dispatched (its handler runs on its own transport,
  * unless that is synchronous).
  */
@@ -37,7 +39,7 @@ final class RunActionHandler extends AbstractAutomationActionHandler
     public function __invoke(RunActionMessage $message): void
     {
         $runId = $message->getJobRunId();
-        if (JobRunStates::RUNNING !== $this->jobRunRepository->getJobRunById($runId, true)->getState()) {
+        if (JobRunStates::RUNNING->value !== $this->runs->state($runId)) {
             return;
         }
         $config = $this->getCurrentJobStepConfig($message);
@@ -47,8 +49,7 @@ final class RunActionHandler extends AbstractAutomationActionHandler
         $this->runs->handling($runId, 1, 'webhook' === $action['type'] ? ($timeout ?: 3600) : 0);
         try {
             if ('webhook' === $action['type']) {
-                // without the query: it may carry a token
-                $this->log->append($runId, \sprintf('%s %s', $action['method'], explode('?', $action['url'], 2)[0]));
+                $this->log->append($runId, \sprintf('%s %s', $action['method'], self::loggedUrl($action['url'])));
                 $response = $this->http->request($action['method'], $action['url'], array_filter([
                     'headers' => $action['headers'],
                     'body' => $action['body'],
@@ -56,8 +57,10 @@ final class RunActionHandler extends AbstractAutomationActionHandler
                     'max_duration' => $timeout > 0 ? $timeout : null,
                 ], static fn ($value) => null !== $value && [] !== $value));
                 $status = $response->getStatusCode();
-                $body = $response->getContent(false);
-                $this->log->append($runId, \sprintf('Status %d%s', $status, '' === $body ? '' : ': '.mb_substr($body, 0, self::LOGGED_BODY)), $status >= 300);
+                // The answer only if the configuration wants it (it may carry tokens), and only its beginning.
+                $body = ($action['log_response'] ?? false) ? $this->beginning($response) : '';
+                $response->cancel();
+                $this->log->append($runId, \sprintf('Status %d%s', $status, '' === $body ? '' : ': '.$body), $status >= 300);
                 if ($status < 200 || $status >= 300) {
                     throw new \RuntimeException(\sprintf('Webhook answered with status %d.', $status));
                 }
@@ -70,6 +73,34 @@ final class RunActionHandler extends AbstractAutomationActionHandler
         } finally {
             $this->runs->handling($runId, -1);
         }
+    }
+
+    /**
+     * The URL as logged: scheme, host, port and path - no user, password,
+     * query or fragment, they may carry credentials (ADR-0019).
+     */
+    public static function loggedUrl(string $url): string
+    {
+        $parts = parse_url($url);
+        if (false === $parts || !isset($parts['host'])) {
+            return '(URL not shown)';
+        }
+
+        return ($parts['scheme'] ?? 'https').'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '').($parts['path'] ?? '');
+    }
+
+    /** At most LOGGED_BODY characters of the answer - the rest is not read. */
+    private function beginning(ResponseInterface $response): string
+    {
+        $body = '';
+        foreach ($this->http->stream($response) as $chunk) {
+            $body .= $chunk->getContent();
+            if (\strlen($body) >= 4 * self::LOGGED_BODY) {
+                break;
+            }
+        }
+
+        return mb_substr(mb_scrub($body, 'UTF-8'), 0, self::LOGGED_BODY);
     }
 
     /**

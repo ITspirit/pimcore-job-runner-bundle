@@ -117,4 +117,19 @@ final class JobDefinitionTest extends TestCase
         self::assertSame(['12', '--limit=5', '--title=a b', 'say "hi"'], $definition->argumentList());
         self::assertSame([], (new JobDefinition('x', 'X', 'app:x'))->argumentList());
     }
+
+    public function testAFollowUpJobIsStartedOnceEvenIfListedSeveralTimes(): void
+    {
+        $definition = JobDefinition::fromArray('a', ['name' => 'A', 'command' => 'app:a', 'next' => [
+            ['job' => 'b', 'when' => 'success'],
+            ['job' => 'b', 'when' => 'success'],
+            ['job' => 'b', 'when' => 'always'],
+            ['job' => 'c', 'when' => 'error'],
+        ]]);
+
+        self::assertCount(3, $definition->next);
+        self::assertSame(['b'], array_column($definition->followUps('finished'), 'job'));
+        self::assertSame(['b', 'c'], array_column($definition->followUps('failed'), 'job'));
+        self::assertSame([], $definition->followUps('cancelled'));
+    }
 }

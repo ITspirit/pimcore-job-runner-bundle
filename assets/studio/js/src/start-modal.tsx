@@ -147,6 +147,7 @@ export const StartModal: React.FC<{ definition: Pick<Definition, 'id' | 'name'>,
             <div key={ parameter.name }>
               { label(parameterLabel(parameter) + (parameter.required ? ' *' : ''), parameter.description) }
               <ParameterInput
+                definition={ definition.id }
                 onChange={ (v) => { setValues({ ...values, [parameter.name]: v }) } }
                 parameter={ parameter }
                 value={ values[parameter.name] }

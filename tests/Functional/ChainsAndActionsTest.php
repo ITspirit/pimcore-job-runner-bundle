@@ -11,9 +11,11 @@ use Itspirit\JobRunnerBundle\Execution\RunActionHandler;
 use Itspirit\JobRunnerBundle\Execution\RunActionMessage;
 use Itspirit\JobRunnerBundle\Execution\RunCommandHandler;
 use Itspirit\JobRunnerBundle\Execution\RunCommandMessage;
+use Itspirit\JobRunnerBundle\Installer;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Db;
+use Pimcore\Model\User;
 use Pimcore\Test\KernelTestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -29,7 +31,8 @@ final class ChainsAndActionsTest extends KernelTestCase
     private const array ACTIONS = [
         'shell:hello' => ['type' => 'shell', 'command' => ['echo', 'hello from the shell'], 'description' => 'Says hello'],
         'shell:fail' => ['type' => 'shell', 'command' => ['false'], 'description' => ''],
-        'webhook:build' => ['type' => 'webhook', 'url' => 'https://ci.example.org/build', 'method' => 'POST', 'headers' => ['X-Token' => 'secret'], 'body' => '{"x":1}', 'description' => ''],
+        'webhook:build' => ['type' => 'webhook', 'url' => 'https://ci.example.org/build', 'method' => 'POST', 'headers' => ['X-Token' => 'secret'], 'body' => '{"x":1}', 'log_response' => true, 'description' => ''],
+        'webhook:quiet' => ['type' => 'webhook', 'url' => 'https://user:pass@ci.example.org/build?token=abc', 'method' => 'POST', 'headers' => [], 'body' => null, 'log_response' => false, 'description' => ''],
         'message:test' => ['type' => 'message', 'class' => TestMessage::class, 'description' => 'Test message'],
     ];
 
@@ -102,6 +105,23 @@ final class ChainsAndActionsTest extends KernelTestCase
         $handler(new RunActionMessage($run, 0));
     }
 
+    public function testAWebhookLogsNeitherCredentialsNorItsAnswerUnlessConfigured(): void
+    {
+        $catalog = UnqueuedAgent::catalog(self::ACTIONS);
+        $http = new MockHttpClient(static fn () => new MockResponse('{"token":"t0p-s3cret"}', ['http_code' => 200]));
+        $handler = UnqueuedAgent::wire(new RunActionHandler($catalog, $this->service(RunRepository::class), $this->service(RunLog::class), $http, new MessageBus()));
+
+        $run = UnqueuedAgent::starter($catalog)->start($this->definition('quiet', 'webhook:quiet'), null);
+        $handler(new RunActionMessage($run, 0));
+
+        $log = $this->log($run);
+        self::assertStringContainsString('POST https://ci.example.org/build', $log);
+        self::assertStringContainsString('Status 200', $log);
+        foreach (['pass', 'token=abc', 't0p-s3cret'] as $secret) {
+            self::assertStringNotContainsString($secret, $log);
+        }
+    }
+
     public function testAMessageIsCreatedFromTheValuesAndDispatched(): void
     {
         $catalog = UnqueuedAgent::catalog(self::ACTIONS);
@@ -166,7 +186,36 @@ final class ChainsAndActionsTest extends KernelTestCase
         self::assertSame(['next-error', 'no-such-job', 'next-paused'], array_column($first->followUps('finished_with_errors'), 'job'));
     }
 
-    /** @param array<string, mixed> $data */
+    public function testFollowUpJobsNeedTheStartersPermission(): void
+    {
+        $repository = $this->service(JobDefinitionRepository::class);
+        $user = User::getByName('chain-test-user') ?? User::create(['parentId' => 0, 'name' => 'chain-test-user', 'active' => true]);
+        $user->setPermissions([Installer::VIEW, Installer::EXECUTE]);
+        $user->save();
+        try {
+            $restricted = $this->definition('restricted', 'job-runner:demo', ['access' => ['execute' => [(int) User::getByName('admin')?->getId()]]]);
+            $open = $this->definition('open', 'job-runner:demo');
+            $first = $this->definition('starts-both', 'job-runner:demo', ['next' => [['job' => $restricted->id, 'when' => 'always'], ['job' => $open->id, 'when' => 'always']]]);
+            foreach ([$restricted, $open, $first] as $definition) {
+                $repository->save($definition);
+            }
+            $starter = UnqueuedAgent::starter();
+            $runs = $this->service(RunRepository::class);
+            $followUps = new FollowUpStarter($repository, $starter, \Pimcore::getContainer()->get(\Itspirit\JobRunnerBundle\Execution\CommandCatalog::class), $runs, $this->service(RunLog::class), $this->service(TranslatorInterface::class));
+
+            $run = $starter->start($first, (int) $user->getId());
+            Db::get()->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'finished' WHERE id = ?", [$run]);
+            $followUps->start($runs->get($run) ?? self::fail('No run'));
+
+            $log = $this->log($run);
+            self::assertStringContainsString('Follow-up job "Chain test restricted" not started: chain-test-user may not start it.', $log);
+            self::assertStringContainsString('Follow-up job "Chain test open" started', $log);
+            self::assertSame(1, $runs->chainCount($run));
+        } finally {
+            $user->delete();
+        }
+    }
+
     private function definition(string $id, string $command, array $data = []): JobDefinition
     {
         $this->definitionIds[] = $id;

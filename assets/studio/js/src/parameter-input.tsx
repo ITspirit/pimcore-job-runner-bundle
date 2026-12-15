@@ -2,9 +2,10 @@ import React, { useState } from 'react'
 import { useTranslation } from '@pimcore/studio-ui-bundle/app'
 import { Button, Checkbox, DatePicker, Input, InputNumber, Select, useMessage } from '@pimcore/studio-ui-bundle/components'
 import { SelectionType, useElementSelector } from '@pimcore/studio-ui-bundle/modules/element'
-import { API, type Parameter, useErrorText } from './shared'
+import { API, REQUEST_HEADERS, type Parameter, useErrorText } from './shared'
 
-type Props = { parameter: Parameter, value: unknown, onChange: (value: unknown) => void }
+/** definition: the job the start form is for (uploads belong to it); none in the job editor (default values). */
+type Props = { parameter: Parameter, value: unknown, onChange: (value: unknown) => void, definition?: string }
 
 const text = (value: unknown): string => value === null || value === undefined ? '' : String(value)
 
@@ -41,7 +42,7 @@ const ElementInput: React.FC<Props> = ({ parameter, value, onChange }) => {
 }
 
 /** Upload of a file; the value is the token the server returned. */
-const FileInput: React.FC<Props> = ({ value, onChange }) => {
+const FileInput: React.FC<Props> = ({ value, onChange, definition }) => {
   const { t } = useTranslation()
   const message = useMessage()
   const errorText = useErrorText()
@@ -51,7 +52,8 @@ const FileInput: React.FC<Props> = ({ value, onChange }) => {
     const body = new FormData()
     body.append('file', file)
     setUploading(true)
-    fetch(`${API}/uploads`, { method: 'POST', credentials: 'same-origin', body })
+    const query = definition === undefined || definition === '' ? '' : `?definition=${encodeURIComponent(definition)}`
+    fetch(`${API}/uploads${query}`, { method: 'POST', credentials: 'same-origin', headers: REQUEST_HEADERS, body })
       .then(async (response) => {
         const data = await response.json() as { token?: string, message?: string }
         if (!response.ok || data.token === undefined) throw new Error(data.message ?? `HTTP ${response.status}`)

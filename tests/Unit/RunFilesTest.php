@@ -24,6 +24,8 @@ final class RunFilesTest extends TestCase
     {
         array_map('unlink', glob($this->dir.'/3/*') ?: []);
         @rmdir($this->dir.'/3');
+        (new RunFiles($this->dir))->deleteUploadsBefore(\PHP_INT_MAX);
+        @rmdir($this->dir.'/uploads');
         @rmdir($this->dir);
         @unlink($this->source);
     }
@@ -41,5 +43,18 @@ final class RunFilesTest extends TestCase
         self::assertNull($files->path(3, '../3/export.csv'));
         self::assertNull($files->path(3, 'missing.csv'));
         self::assertNull($files->path(4, 'export.csv'));
+    }
+
+    public function testAnUploadBelongsToItsUploader(): void
+    {
+        $files = new RunFiles($this->dir);
+        $token = $files->storeUpload($this->source, 'import.csv', 12);
+
+        self::assertNotNull($files->uploadPath($token));
+        self::assertNotNull($files->uploadPath($token, 12));
+        self::assertNull($files->uploadPath($token, 13));
+        self::assertNull($files->uploadPath(explode('/', $token)[0].'/.owner'));
+        self::assertSame(1, $files->uploadsSince(12, time() - 60));
+        self::assertSame(0, $files->uploadsSince(13, time() - 60));
     }
 }

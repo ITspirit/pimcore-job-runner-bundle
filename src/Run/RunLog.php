@@ -7,11 +7,13 @@ namespace Itspirit\JobRunnerBundle\Run;
 /**
  * Output of a run as log file in Pimcore's log directory
  * (var/log/job-runner/<run id>.log), every line with a time stamp; lines
- * from stderr are marked "!".
+ * from stderr are marked "!". A log stops growing at $maxBytes
+ * (job_runner.max_log_size; 0 = no limit) with a last line that says so
+ * (ADR-0019).
  */
 final class RunLog
 {
-    public function __construct(private readonly string $logDir)
+    public function __construct(private readonly string $logDir, private readonly int $maxBytes = 0)
     {
     }
 
@@ -23,7 +25,20 @@ final class RunLog
         if (!is_dir($this->dir())) {
             @mkdir($this->dir(), 0775, true);
         }
-        file_put_contents($this->path($runId), $text, \FILE_APPEND | \LOCK_EX);
+        $path = $this->path($runId);
+        if ($this->maxBytes > 0) {
+            clearstatcache(true, $path);
+            $size = is_file($path) ? (int) filesize($path) : 0;
+            if ($size >= $this->maxBytes) {
+                return; // full: the line saying so is already there
+            }
+            if ($size + \strlen($text) > $this->maxBytes) {
+                $text = mb_strcut($text, 0, $this->maxBytes - $size, 'UTF-8');
+                $text .= ('' === $text || str_ends_with($text, "\n") ? '' : "\n")
+                    .date('Y-m-d H:i:s').\sprintf(' ! Log truncated: it reached %d MB (job_runner.max_log_size) - further output is dropped.', intdiv($this->maxBytes, 1024 * 1024))."\n";
+            }
+        }
+        file_put_contents($path, $text, \FILE_APPEND | \LOCK_EX);
     }
 
     /**

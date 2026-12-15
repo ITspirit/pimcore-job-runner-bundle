@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle;
 
+use Itspirit\JobRunnerBundle\Migrations\Version20261215000000;
+use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Db;
 use Pimcore\Extension\Bundle\Installer\SettingsStoreAwareInstaller;
 use Pimcore\Model\User\Permission\Definition;
 
 /**
- * Creates the user permissions of the Job Runner (category "Job Runner");
- * uninstalling removes them again. Admins have every permission anyway.
+ * Creates the user permissions of the Job Runner (category "Job Runner") and
+ * the index table of the runs (ADR-0019); uninstalling removes them again
+ * (the runs themselves stay). Admins have every permission anyway.
  */
 final class Installer extends SettingsStoreAwareInstaller
 {
@@ -32,8 +35,9 @@ final class Installer extends SettingsStoreAwareInstaller
         foreach (self::PERMISSIONS as $permission) {
             Definition::create($permission)->setCategory(self::CATEGORY)->save();
         }
+        RunRepository::createIndexTable(Db::get());
 
-        parent::install();
+        parent::install(); // marks the migrations up to getLastMigrationVersionClassName() as done
     }
 
     public function uninstall(): void
@@ -42,7 +46,13 @@ final class Installer extends SettingsStoreAwareInstaller
         foreach (self::PERMISSIONS as $permission) {
             Db::get()->delete('users_permission_definitions', ['`key`' => $permission]);
         }
+        Db::get()->executeStatement('DROP TABLE IF EXISTS '.RunRepository::INDEX_TABLE);
 
         parent::uninstall();
+    }
+
+    public function getLastMigrationVersionClassName(): string
+    {
+        return Version20261215000000::class;
     }
 }

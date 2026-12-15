@@ -10,6 +10,9 @@ namespace Itspirit\JobRunnerBundle\Run;
  */
 final class RunFiles
 {
+    /** Who uploaded a file (user id), next to the file - its name cannot be one of an upload (leading dot). */
+    private const string OWNER_FILE = '.owner';
+
     public function __construct(private readonly string $dir)
     {
     }
@@ -56,9 +59,10 @@ final class RunFiles
 
     /**
      * Keeps a file uploaded for a "file" parameter; the token (folder/name) is
-     * the parameter's value, the command gets uploadPath(token).
+     * the parameter's value, the command gets uploadPath(token). The uploader
+     * is noted: only they can start a job with it (ADR-0019).
      */
-    public function storeUpload(string $source, string $name): string
+    public function storeUpload(string $source, string $name, ?int $owner = null): string
     {
         $folder = bin2hex(random_bytes(8));
         $name = self::safeName($name);
@@ -66,16 +70,42 @@ final class RunFiles
         if (!copy($source, $this->dir.'/uploads/'.$folder.'/'.$name)) {
             throw new \RuntimeException('The uploaded file could not be stored.');
         }
+        if (null !== $owner) {
+            file_put_contents($this->dir.'/uploads/'.$folder.'/'.self::OWNER_FILE, (string) $owner);
+        }
 
         return $folder.'/'.$name;
     }
 
-    public function uploadPath(string $token): ?string
+    /**
+     * Path of the uploaded file, null if there is none - or, with $owner, if
+     * someone else uploaded it.
+     */
+    public function uploadPath(string $token, ?int $owner = null): ?string
     {
         $parts = explode('/', $token);
         $path = $this->dir.'/uploads/'.$token;
+        if (2 !== \count($parts) || 1 !== preg_match('/^[0-9a-f]{16}$/', $parts[0]) || $parts[1] !== self::safeName($parts[1]) || self::OWNER_FILE === $parts[1] || !is_file($path)) {
+            return null;
+        }
+        if (null !== $owner && (string) $owner !== @file_get_contents($this->dir.'/uploads/'.$parts[0].'/'.self::OWNER_FILE)) {
+            return null;
+        }
 
-        return 2 === \count($parts) && 1 === preg_match('/^[0-9a-f]{16}$/', $parts[0]) && $parts[1] === self::safeName($parts[1]) && is_file($path) ? $path : null;
+        return $path;
+    }
+
+    /** Number of uploads of the user since $since (timestamp). */
+    public function uploadsSince(int $owner, int $since): int
+    {
+        $count = 0;
+        foreach (glob($this->dir.'/uploads/*/'.self::OWNER_FILE) ?: [] as $file) {
+            if (filemtime($file) >= $since && (string) $owner === file_get_contents($file)) {
+                ++$count;
+            }
+        }
+
+        return $count;
     }
 
     /**
@@ -100,7 +130,7 @@ final class RunFiles
     {
         foreach (glob($this->dir.'/uploads/*', \GLOB_ONLYDIR) ?: [] as $dir) {
             if (filemtime($dir) < $before) {
-                array_map('unlink', glob($dir.'/*') ?: []);
+                array_map('unlink', [...(glob($dir.'/*') ?: []), ...(glob($dir.'/'.self::OWNER_FILE) ?: [])]);
                 rmdir($dir);
             }
         }

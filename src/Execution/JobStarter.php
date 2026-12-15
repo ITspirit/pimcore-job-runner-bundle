@@ -111,8 +111,17 @@ final class JobStarter
                 throw new InvalidInput('job-runner.error.max-parallel', ['max' => (string) $definition->maxParallel]);
             }
             // What the workers need at once is stored with the run before its first message goes out.
-            $environment = ['definition' => $definition->id, 'name' => $definition->name, 'timeout' => $definition->timeout, 'chainDepth' => null === $previousRun ? 0 : 1 + (int) ($this->runs->context($previousRun)['chainDepth'] ?? 0)];
+            $previous = null === $previousRun ? [] : ($this->runs->context($previousRun) ?? []);
+            $environment = [
+                'definition' => $definition->id,
+                'name' => $definition->name,
+                'timeout' => $definition->timeout,
+                'chainDepth' => null === $previousRun ? 0 : 1 + (int) ($previous['chainDepth'] ?? 0),
+                // first run of a chain of follow-up jobs (ADR-0019)
+                'chain' => null === $previousRun ? null : (int) ($previous['chain'] ?? $previousRun),
+            ];
             $run = $this->agent->startJobExecution(new Job($definition->name, $steps, $elements, $environment), $userId ?? self::SYSTEM_USER, self::EXECUTION_CONTEXT);
+            $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain']);
             // Merged, not set: the worker may already have started the step.
             $this->runs->mergeContext($run->getId(), array_filter([
                 'definition' => $definition->id,
@@ -128,6 +137,7 @@ final class JobStarter
                 'element' => null === $element ? null : ['type' => Service::getElementType($element), 'id' => $element->getId(), 'path' => $element->getRealFullPath()],
                 'previous' => $previousRun,
                 'chainDepth' => $environment['chainDepth'] ?: null,
+                'chain' => $environment['chain'],
             ], static fn ($value) => null !== $value));
         } finally {
             $lock->release();
@@ -199,7 +209,8 @@ final class JobStarter
                 $resolved[] = match ($input['type'] ?? null) {
                     JobParameter::ELEMENT => $this->element($input, $value, $name, $checkFor)->getId(),
                     JobParameter::FOLDER => $this->folder($input, $value, $name, $checkFor),
-                    JobParameter::FILE => $this->files->uploadPath((string) $value) ?? throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]),
+                    // an upload the starter gave must be their own (ADR-0019)
+                    JobParameter::FILE => $this->files->uploadPath((string) $value, null === $checkFor ? null : (int) $checkFor->getId()) ?? throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]),
                     default => $value,
                 };
             }

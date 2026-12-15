@@ -1,47 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from '@pimcore/studio-ui-bundle/app'
 import { Alert, Button, Content, Toolbar } from '@pimcore/studio-ui-bundle/components'
-import { type Definition, type Run, type Target, RunProgress, StateTag, cell, formatTime, request, useErrorText, loadWhenVisible } from './shared'
+import { type Definition, type Run, type Target, RunProgress, StateTag, cell, formatTime, request, useErrorText, usePolling } from './shared'
 
-const DAY = 24 * 60 * 60
 const LIST = 5
 const REFRESH = 10000
 
 const tile: React.CSSProperties = { flex: 1, padding: 16, border: '1px solid rgba(0, 0, 0, 0.06)', borderRadius: 8, cursor: 'pointer' }
 const box: React.CSSProperties = { flex: 1, minWidth: 320 }
 
+/** What the server counts for the overview (GET /overview): runs now, runs with errors of the last 24 hours. */
+interface Overview { running: number, queued: number, active: Run[], errors: number, recentErrors: Run[] }
+
 /** What is going on: runs now, errors of the last day, the next scheduled runs. */
 export const OverviewPage: React.FC<{ onNavigate: (target: Target) => void }> = ({ onNavigate }) => {
   const { t } = useTranslation()
   const errorText = useErrorText()
   const [definitions, setDefinitions] = useState<Definition[]>()
-  const [runs, setRuns] = useState<Run[]>()
+  const [overview, setOverview] = useState<Overview>()
   const [error, setError] = useState<string>()
 
-  const load = useCallback(() => {
-    Promise.all([request<{ definitions: Definition[] }>('/definitions'), request<{ runs: Run[] }>('/runs?limit=200')])
-      .then(([data, list]) => { setDefinitions(data.definitions); setRuns(list.runs); setError(undefined) })
+  const load = useCallback(async () => {
+    await Promise.all([request<{ definitions: Definition[] }>('/definitions'), request<Overview>('/overview')])
+      .then(([data, counts]) => { setDefinitions(data.definitions); setOverview(counts); setError(undefined) })
       .catch((e: Error) => { setError(errorText(e)) })
   }, [])
-  useEffect(load, [load])
-  useEffect(() => {
-    if (runs?.some((run) => run.state === 'running' || run.state === 'not_started') !== true) return
-    const timer = setTimeout(() => { loadWhenVisible(load) }, REFRESH)
-    return () => { clearTimeout(timer) }
-  }, [runs])
+  useEffect(() => { void load() }, [load])
+  // reloads while runs are going on - failed reloads included
+  usePolling(load, REFRESH, overview !== undefined && overview.running + overview.queued > 0)
 
-  const now = Date.now() / 1000
-  const active = (runs ?? []).filter((run) => run.state === 'running' || run.state === 'not_started')
-  const errors = (runs ?? []).filter((run) => (run.state === 'failed' || run.state === 'finished_with_errors') && run.created > now - DAY)
   const scheduled = (definitions ?? [])
     .filter((definition) => definition.nextRun != null)
     .sort((a, b) => (a.nextRun ?? 0) - (b.nextRun ?? 0))
     .slice(0, LIST)
 
   const kpis = [
-    { key: 'running', count: active.filter((run) => run.state === 'running').length },
-    { key: 'queued', count: active.filter((run) => run.state === 'not_started').length },
-    { key: 'errors', count: errors.length }
+    { key: 'running', count: overview?.running ?? 0 },
+    { key: 'queued', count: overview?.queued ?? 0 },
+    { key: 'errors', count: overview?.errors ?? 0 }
   ]
   const runRow = (run: Run): React.ReactNode => (
     <tr key={ run.id } onClick={ () => { onNavigate({ tab: 'runs', run: run.id }) } } style={ { cursor: 'pointer' } }>
@@ -61,9 +57,9 @@ export const OverviewPage: React.FC<{ onNavigate: (target: Target) => void }> = 
   )
 
   return (
-    <Content loading={ runs === undefined && error === undefined } style={ { display: 'flex', flexDirection: 'column', height: '100%' } }>
+    <Content loading={ overview === undefined && error === undefined } style={ { display: 'flex', flexDirection: 'column', height: '100%' } }>
       <Toolbar justify="flex-start" position="top">
-        <Button onClick={ load }>{ t('job-runner.reload') }</Button>
+        <Button onClick={ () => { void load() } }>{ t('job-runner.reload') }</Button>
       </Toolbar>
       <div style={ { flex: 1, overflow: 'auto', padding: 16 } }>
         { error !== undefined && <Alert message={ error } showIcon type="error" /> }
@@ -76,8 +72,8 @@ export const OverviewPage: React.FC<{ onNavigate: (target: Target) => void }> = 
           )) }
         </div>
         <div style={ { display: 'flex', flexWrap: 'wrap', gap: 24 } }>
-          { section('active', active.slice(0, LIST).map(runRow)) }
-          { section('recent-errors', errors.slice(0, LIST).map(runRow)) }
+          { section('active', (overview?.active ?? []).map(runRow)) }
+          { section('recent-errors', (overview?.recentErrors ?? []).map(runRow)) }
           { section('next-runs', scheduled.map((definition) => (
             <tr key={ definition.id } onClick={ () => { onNavigate({ tab: 'jobs' }) } } style={ { cursor: 'pointer' } }>
               <td style={ cell }>{ definition.name }</td>

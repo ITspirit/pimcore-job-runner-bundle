@@ -180,11 +180,7 @@ final readonly class JobDefinition
                 'classes' => self::names($context['classes'] ?? []),
                 'parameter' => trim((string) ($context['parameter'] ?? '')),
             ],
-            array_values(array_filter(array_map(static fn ($next) => \is_array($next) ? [
-                'job' => trim((string) ($next['job'] ?? '')),
-                'when' => \in_array($next['when'] ?? null, self::FOLLOW_UP_WHEN, true) ? $next['when'] : 'success',
-                'passValues' => (bool) ($next['passValues'] ?? false),
-            ] : null, \is_array($data['next'] ?? null) ? $data['next'] : []), static fn ($next) => null !== $next && '' !== $next['job'])),
+            self::followUpList($data['next'] ?? null),
             trim((string) ($data['group'] ?? '')),
             (bool) ($data['shortcut'] ?? false),
             ['enabled' => (bool) ($selection['enabled'] ?? false), 'classes' => self::names($selection['classes'] ?? [])],
@@ -394,7 +390,28 @@ final readonly class JobDefinition
     }
 
     /**
-     * The follow-up jobs for a run that ended in $state (none after cancelling).
+     * Follow-up jobs of the data: each job once per "when" (ADR-0019).
+     *
+     * @return list<FollowUp>
+     */
+    private static function followUpList(mixed $next): array
+    {
+        $list = [];
+        foreach (\is_array($next) ? $next : [] as $entry) {
+            $job = \is_array($entry) ? trim((string) ($entry['job'] ?? '')) : '';
+            if ('' === $job) {
+                continue;
+            }
+            $when = \in_array($entry['when'] ?? null, self::FOLLOW_UP_WHEN, true) ? $entry['when'] : 'success';
+            $list[$job."\0".$when] ??= ['job' => $job, 'when' => $when, 'passValues' => (bool) ($entry['passValues'] ?? false)];
+        }
+
+        return array_values($list);
+    }
+
+    /**
+     * The follow-up jobs for a run that ended in $state (none after cancelling),
+     * each job once.
      *
      * @return list<FollowUp>
      */
@@ -406,7 +423,14 @@ final readonly class JobDefinition
             default => null,
         };
 
-        return null === $kind ? [] : array_values(array_filter($this->next, static fn (array $next) => \in_array($next['when'], [$kind, 'always'], true)));
+        $followUps = [];
+        foreach (null === $kind ? [] : $this->next as $next) {
+            if (\in_array($next['when'], [$kind, 'always'], true)) {
+                $followUps[$next['job']] ??= $next;
+            }
+        }
+
+        return array_values($followUps);
     }
 
     /**

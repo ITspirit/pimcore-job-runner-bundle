@@ -26,6 +26,9 @@ final class ScheduleTickHandler
 {
     private const string CHECKED = 'job_runner_schedule_checked';
 
+    /** Jobs the tick from the last checked time started: [since, list of job ids]. */
+    private const string STARTED = 'job_runner_schedule_started';
+
     public function __construct(
         private readonly JobDefinitionRepository $definitions,
         private readonly JobStarter $starter,
@@ -39,13 +42,29 @@ final class ScheduleTickHandler
         $now = new \DateTimeImmutable();
         $checked = TmpStore::get(self::CHECKED)?->getData();
         $since = \is_int($checked) ? (new \DateTimeImmutable())->setTimestamp($checked) : $now->modify('-1 minute');
-        TmpStore::set(self::CHECKED, $now->getTimestamp(), null, 86400);
-
+        // The time is moved on after the starts: a tick that broke off (worker killed) is repeated by the next
+        // one from the same time - without the jobs it already started (ADR-0019).
+        $started = $this->startedSince($since);
         foreach ($this->definitions->all() as $definition) {
-            if (self::isDue($definition, $since, $now)) {
+            if (!\in_array($definition->id, $started, true) && self::isDue($definition, $since, $now)) {
                 $this->start($definition);
+                $started[] = $definition->id;
+                TmpStore::set(self::STARTED, [$since->getTimestamp(), $started], null, 86400);
             }
         }
+        TmpStore::set(self::CHECKED, $now->getTimestamp(), null, 86400);
+    }
+
+    /**
+     * Jobs a tick from $since already started.
+     *
+     * @return list<string>
+     */
+    private function startedSince(\DateTimeImmutable $since): array
+    {
+        $data = TmpStore::get(self::STARTED)?->getData();
+
+        return \is_array($data) && ($data[0] ?? null) === $since->getTimestamp() && \is_array($data[1] ?? null) ? array_values(array_map('strval', $data[1])) : [];
     }
 
     /** Whether the definition's schedule had a time in ($since, $now]. */

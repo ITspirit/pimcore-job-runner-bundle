@@ -29,6 +29,8 @@ final class JobRunnerExtension extends Extension implements PrependExtensionInte
         $config = $this->processConfiguration(new Configuration(), $configs);
         $container->setParameter('job_runner.allowed_commands', $config['allowed_commands']);
         $container->setParameter('job_runner.keep_days', $config['keep_days']);
+        $container->setParameter('job_runner.max_log_bytes', $config['max_log_size'] * 1024 * 1024);
+        $container->setParameter('job_runner.email_domains', array_values(array_map(static fn (string $domain) => strtolower(ltrim(trim($domain), '@')), $config['email_domains'])));
         $container->setParameter('job_runner.sidebar_icons', $config['sidebar_icons']);
         $container->setParameter('job_runner.definitions', $config['definitions']);
         $container->setParameter('job_runner.actions', [
@@ -58,6 +60,10 @@ final class JobRunnerExtension extends Extension implements PrependExtensionInte
             ]],
             'routing' => [RunCommandMessage::class => self::TRANSPORT, RunJobStepMessage::class => self::TRANSPORT, RunActionMessage::class => self::TRANSPORT],
         ]]);
+        // Database changes of updates: bin/console doctrine:migrations:migrate --prefix=Itspirit\\JobRunnerBundle
+        if ($container->hasExtension('doctrine_migrations')) {
+            $container->prependExtensionConfig('doctrine_migrations', ['migrations_paths' => ['Itspirit\\JobRunnerBundle\\Migrations' => '@JobRunnerBundle/src/Migrations']]);
+        }
         if ($container->hasExtension('monolog')) {
             $container->prependExtensionConfig('monolog', ['channels' => [self::LOG_CHANNEL]]);
         }

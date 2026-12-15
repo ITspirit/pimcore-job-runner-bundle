@@ -17,10 +17,20 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
  * (one message per element, any worker) or once. An element that fails
  * becomes a warning and the others go on (run "finished with errors"); a step
  * run once that fails fails the run.
+ *
+ * Elements of a run share one JobContext per worker: progress is written at
+ * most once a second, warnings and results at the end of their element - not
+ * a locked write per element (ADR-0019). Pimcore's runtime cache is cleared
+ * after each element, so a worker does not grow with the elements it handled.
  */
 #[AsMessageHandler]
 final class RunJobStepHandler extends AbstractAutomationActionHandler
 {
+    /** Context of the run this worker handles elements of (one at a time). */
+    private ?JobContext $runContext = null;
+
+    private ?int $contextRunId = null;
+
     public function __construct(
         private readonly CommandCatalog $catalog,
         private readonly JobContext $context,
@@ -30,14 +40,21 @@ final class RunJobStepHandler extends AbstractAutomationActionHandler
         parent::__construct();
     }
 
+    public function __destruct()
+    {
+        $this->runContext?->flush();
+    }
+
     public function __invoke(RunJobStepMessage $message): void
     {
         $runId = $message->getJobRunId();
-        if (JobRunStates::RUNNING !== $this->jobRunRepository->getJobRunById($runId, true)->getState()) {
+        if (JobRunStates::RUNNING->value !== $this->runs->state($runId)) {
+            $this->releaseContext();
+
             return;
         }
         $timeout = 60 * (int) ($this->getEnvironmentVariables($message)['timeout'] ?? 0);
-        if ($timeout > 0 && time() - (int) ($this->runs->get($runId)['created'] ?? time()) > $timeout) {
+        if ($timeout > 0 && time() - ($this->runs->created($runId) ?? time()) > $timeout) {
             $this->log->append($runId, \sprintf('Timeout after %d minutes - remaining steps skipped.', $timeout / 60), true);
             $this->runs->markFailed($runId, \sprintf('Timeout after %d minutes.', $timeout / 60));
 
@@ -47,10 +64,11 @@ final class RunJobStepHandler extends AbstractAutomationActionHandler
         try {
             $config = $this->getCurrentJobStepConfig($message);
             $job = $this->catalog->job($config['job']) ?? throw new \RuntimeException(\sprintf('Job class "%s" does not exist (anymore).', $config['job']));
-            $context = $this->context->forRun($runId, $config['values']);
             $method = $config['method'];
 
             if (!$config['forEachElement']) {
+                $this->releaseContext();
+                $context = $this->context->forRun($runId, $config['values']);
                 $this->log->append($runId, \sprintf('Step %s', $method));
                 try {
                     $job->{$method}($context);
@@ -70,6 +88,7 @@ final class RunJobStepHandler extends AbstractAutomationActionHandler
             if (null === $descriptor) {
                 return; // no elements
             }
+            $context = $this->elementContext($runId, $config['values']);
             $element = Service::getElementById($descriptor->getType(), $descriptor->getId());
             try {
                 if (null === $element) {
@@ -80,11 +99,35 @@ final class RunJobStepHandler extends AbstractAutomationActionHandler
                 $context->warning(\sprintf('%s %s: %s', $descriptor->getType(), $element?->getRealFullPath() ?? $descriptor->getId(), $e->getMessage()));
             } finally {
                 $context->advance();
-                $context->flush();
+                $context->flushIfDue();
+                \Pimcore::collectGarbage();
             }
         } finally {
             $this->runs->handling($runId, -1);
         }
+    }
+
+    /**
+     * The context shared by the elements of the run; the context of another
+     * run is written and dropped first.
+     *
+     * @param array<string, mixed> $values
+     */
+    private function elementContext(int $runId, array $values): JobContext
+    {
+        if ($this->contextRunId !== $runId) {
+            $this->releaseContext();
+            $this->runContext = $this->context->forRun($runId, $values);
+            $this->contextRunId = $runId;
+        }
+
+        return $this->runContext ?? throw new \LogicException('No context');
+    }
+
+    private function releaseContext(): void
+    {
+        $this->runContext?->flush();
+        $this->runContext = $this->contextRunId = null;
     }
 
     protected function configureStep(): void

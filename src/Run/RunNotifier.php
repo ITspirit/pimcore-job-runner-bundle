@@ -66,30 +66,51 @@ final class RunNotifier
     ) {
     }
 
+    /**
+     * Reports the end of the run once. Nothing here throws: each part (Studio
+     * message, follow-up jobs, every logger) fails on its own and is logged -
+     * a worker must not stop because of a report (ADR-0019).
+     */
     public function notify(int $runId): void
     {
-        if (!$this->runs->claimNotification($runId) || null === $run = $this->runs->get($runId)) {
+        try {
+            if (!$this->runs->claimNotification($runId) || null === $run = $this->runs->get($runId)) {
+                return;
+            }
+            if (null === $run['definition']) {
+                // Ended before the starter wrote the context (fast worker): what it needs is stored with the run.
+                $environment = $this->jobRuns->getJobRunById($runId)->getJob()?->getEnvironmentData() ?? [];
+                $this->runs->mergeContext($runId, array_intersect_key($environment, ['definition' => true, 'name' => true, 'chainDepth' => true, 'chain' => true]));
+                $run = $this->runs->get($runId) ?? $run;
+            }
+        } catch (\Throwable $e) {
+            $this->failed('reading the run', $runId, $e);
+
             return;
-        }
-        if (null === $run['definition']) {
-            // Ended before the starter wrote the context (fast worker): what it needs is stored with the run.
-            $environment = $this->jobRuns->getJobRunById($runId)->getJob()?->getEnvironmentData() ?? [];
-            $this->runs->mergeContext($runId, array_intersect_key($environment, ['definition' => true, 'name' => true, 'chainDepth' => true]));
-            $run = $this->runs->get($runId) ?? $run;
         }
         // Only to the starter's own Studio topic (as Studio sends its own "job finished"); runs without a starter (schedule) send none.
         if ($run['ownerId'] > 0) {
             try {
                 $this->publisher->publish($this->userTopics->getUserTopic($run['ownerId']), ['type' => self::RUN_ENDED, 'run' => $runId, 'definition' => $run['definition'], 'state' => $run['state'], 'owner' => $run['ownerId']]);
             } catch (\Throwable $e) {
-                $this->logger->warning('Job Runner: Studio could not be told about the end of run {run}: {error}', ['run' => $runId, 'error' => $e->getMessage()]);
+                $this->failed('the Studio message', $runId, $e);
             }
         }
-        $this->followUps->start($run);
+        try {
+            $this->followUps->start($run);
+        } catch (\Throwable $e) {
+            $this->failed('the follow-up jobs', $runId, $e);
+        }
 
-        $loggers = $this->definitions->get((string) $run['definition'])->loggers ?? JobDefinition::DEFAULT_LOGGERS;
-        $entries = $this->entries($run);
-        $maxLevel = $this->maxLevel($run, $entries);
+        try {
+            $loggers = $this->definitions->get((string) $run['definition'])->loggers ?? JobDefinition::DEFAULT_LOGGERS;
+            $entries = $this->entries($run);
+            $maxLevel = $this->maxLevel($run, $entries);
+        } catch (\Throwable $e) {
+            $this->failed('the loggers', $runId, $e);
+
+            return;
+        }
         foreach ($loggers as $logger) {
             if (!JobDefinition::triggers($logger, (string) $run['state'], $maxLevel)) {
                 continue;
@@ -112,6 +133,11 @@ final class RunNotifier
                 break;
             }
         }
+    }
+
+    private function failed(string $what, int $runId, \Throwable $e): void
+    {
+        $this->logger->error('Job Runner: end of run {run} - {what} failed: {error}', ['run' => $runId, 'what' => $what, 'error' => $e->getMessage(), 'exception' => $e]);
     }
 
     /**
@@ -306,7 +332,7 @@ final class RunNotifier
         $body = $headline."\n".str_repeat('=', min(80, mb_strlen($headline)))."\n\n"
             .('' !== trim($text) ? trim($text)."\n\n" : '')
             .$this->text($run, 'en')
-            ."\n\nbin/console ".$run['command']
+            ."\n\n".$run['commandName']
             .([] === $entries ? '' : "\n\n--- Log ---\n".implode("\n", array_map(static fn (array $entry) => $entry['time'].' '.('info' === $entry['level'] ? '' : strtoupper($entry['level']).' ').$entry['text'], $entries)));
         $mail = new Mail();
         $mail->to(...$logger['to']);

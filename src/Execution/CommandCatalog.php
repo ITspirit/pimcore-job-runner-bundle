@@ -20,9 +20,16 @@ use Symfony\Contracts\Service\ServiceProviderInterface;
  * The console commands a job may run: only names matching the configured
  * patterns (job_runner.allowed_commands, e.g. "app:*") - otherwise everyone
  * allowed to define jobs could run any command (doctrine:*, cache:*, ...).
+ * Aliases do not count, and job-runner:start is never allowed.
  */
 final class CommandCatalog
 {
+    /**
+     * Never a job, whatever the patterns say: job-runner:start without --user
+     * starts any job without permission checks (ADR-0019).
+     */
+    public const array NEVER_ALLOWED = ['job-runner:start'];
+
     /** @var array<string, string>|null name => description */
     private ?array $commands = null;
 
@@ -80,7 +87,8 @@ final class CommandCatalog
         if (null === $this->commands) {
             $this->commands = [];
             foreach ($this->application()->all() as $name => $command) {
-                if (!$command->isHidden() && $this->isAllowed($name)) {
+                // a command once, by its name - not by an alias that happens to match a pattern (ADR-0019)
+                if ($name === $command->getName() && !$command->isHidden() && $this->isAllowed($name)) {
                     $this->commands[$name] = $command->getDescription();
                 }
             }
@@ -221,6 +229,9 @@ final class CommandCatalog
 
     public function isAllowed(string $name): bool
     {
+        if (\in_array($name, self::NEVER_ALLOWED, true)) {
+            return false;
+        }
         foreach ($this->allowedCommands as $pattern) {
             if (fnmatch($pattern, $name)) {
                 return true;

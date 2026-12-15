@@ -69,4 +69,19 @@ final class RunLogTest extends TestCase
         self::assertStringEndsWith("| line 100\n", $tail);
         self::assertSame(filesize($log->path(1)), $offset);
     }
+
+    public function testALogStopsAtItsLimitWithALineSayingSo(): void
+    {
+        $log = new RunLog($this->dir, 1024 * 1024);
+        $line = str_repeat('ä', 1000); // 2000 bytes
+        for ($i = 0; $i < 600; ++$i) {
+            $log->append(7, $line);
+        }
+
+        $text = (string) file_get_contents($log->path(7));
+        self::assertLessThan(1024 * 1024 + 200, \strlen($text));
+        self::assertTrue(mb_check_encoding($text, 'UTF-8'));
+        self::assertStringEndsWith("Log truncated: it reached 1 MB (job_runner.max_log_size) - further output is dropped.\n", $text);
+        self::assertSame(1, substr_count($text, 'Log truncated'));
+    }
 }

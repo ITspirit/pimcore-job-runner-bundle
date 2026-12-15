@@ -128,7 +128,7 @@ final class JobContext
     /** Whether the run was cancelled - long steps of job classes should stop then. */
     public function cancelled(): bool
     {
-        return null !== $this->runId() && 'cancelled' === ($this->runs->get($this->runId())['state'] ?? null);
+        return null !== $this->runId() && 'cancelled' === $this->runs->state($this->runId());
     }
 
     /** Number of steps; resets the progress (progress bar in Studio). */
@@ -173,7 +173,8 @@ final class JobContext
         }
         $this->warnings[] = $warning;
         $this->log->append($this->runId(), 'Warning: '.$warning, true);
-        $this->changed(true);
+        // written with the next flush (at the latest when the command or the job step ends) - many warnings, few writes
+        $this->changed();
     }
 
     /** Offers a copy of the file as download of the run. */
@@ -216,6 +217,18 @@ final class JobContext
         $this->warnings = $this->artifacts = [];
         $this->dirty = false;
         $this->flushed = microtime(true);
+    }
+
+    /**
+     * Writes what is pending if warnings or results wait, or if the last
+     * write is FLUSH_INTERVAL ago - for job class steps, whose context lives
+     * as long as the worker handles messages of the run (ADR-0019).
+     */
+    public function flushIfDue(): void
+    {
+        if ([] !== $this->warnings || [] !== $this->artifacts || microtime(true) - $this->flushed >= self::FLUSH_INTERVAL) {
+            $this->flush();
+        }
     }
 
     private function changed(bool $now = false): void

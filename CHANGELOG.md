@@ -8,3 +8,20 @@ timeouts, watchdog and clean-up, loggers, follow-up jobs, shell/webhook/message 
 job, context menus and listing selections in Studio, a Job Runner menu, jobs as YAML and JSON
 export/import, starting from the console (`job-runner:start`). MySQL 8 and MariaDB 10.11+.
 See [docs/adr](docs/adr/README.md) for the decisions behind it.
+
+### Security
+
+Hardening before the first release (ADR-0019):
+
+- Run commands with their arguments only for definers; CSRF header required for changing requests.
+- Follow-up jobs check the starter's permission; chains limited to 100 runs.
+- `allowed_commands` without aliases, `job-runner:start` never allowed.
+- Webhook URLs logged without credentials, answers only with `log_response`.
+- Uploads belong to their uploader and to jobs with a file field, 50 per user and day.
+- Limits for log size, selections, input objects and bulk deletion; optional `email_domains`.
+
+### Performance
+
+- Run index table `job_runner_run` (migration for existing installations).
+- `/overview` endpoint, run list without counting on reload, polling without overlap.
+- Job class elements write the run's state at most once a second.

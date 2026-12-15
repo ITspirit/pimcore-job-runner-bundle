@@ -24,3 +24,4 @@ rewritten - a new one supersedes it.
 | [0016](0016-review-security-performance-compatibility.md) | Review fixes: security, performance, MariaDB | Accepted | 2026-12-11 |
 | [0017](0017-console-start-and-run-end-per-user.md) | Starting jobs from the console, end of runs only to the starter | Accepted | 2026-12-11 |
 | [0018](0018-own-repository-tests-and-ci.md) | Own repository, tests in the bundle, CI matrix | Accepted | 2026-12-11 |
+| [0019](0019-audit-security-performance-robustness.md) | Audit fixes - security, performance, robustness | Accepted | 2026-12-15 |

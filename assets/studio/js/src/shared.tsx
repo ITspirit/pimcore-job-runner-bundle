@@ -6,12 +6,39 @@ import { useWidgetManager } from '@pimcore/studio-ui-bundle/modules/widget-manag
 /** Below Studio's API prefix (configurable, /pimcore-studio/api by default). */
 export const API = `${appConfig.apiPrefix}/job-runner`
 
-/** Calls load now, or - while the browser tab is in the background - once it is shown again (no polling in hidden tabs). */
-export const loadWhenVisible = (load: () => void): void => {
-  if (!document.hidden) { load(); return }
+/**
+ * Calls load now, or - while the browser tab is in the background - once it is shown again (no polling in hidden tabs).
+ * Returns what cancels the waiting (e.g. when the component unmounts).
+ */
+export const loadWhenVisible = (load: () => void): (() => void) => {
+  if (!document.hidden) { load(); return () => {} }
   const shown = (): void => { document.removeEventListener('visibilitychange', shown); load() }
   document.addEventListener('visibilitychange', shown)
+  return () => { document.removeEventListener('visibilitychange', shown) }
 }
+
+/**
+ * Calls load (which resolves when its request is done) again $interval ms after the last call ended - never two at once,
+ * failed calls included; paused while the browser tab is hidden. interval 0 or less: no reloads.
+ */
+export const usePolling = (load: () => Promise<unknown>, interval: number, enabled = true): void => {
+  useEffect(() => {
+    if (!enabled || interval <= 0) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let cancelWaiting = (): void => {}
+    let stopped = false
+    const next = (): void => {
+      timer = setTimeout(() => {
+        cancelWaiting = loadWhenVisible(() => { void load().finally(() => { if (!stopped) next() }) })
+      }, interval)
+    }
+    next()
+    return () => { stopped = true; clearTimeout(timer); cancelWaiting() }
+  }, [load, interval, enabled])
+}
+
+/** Header the API wants on requests that change something (the server refuses them without it: CSRF). */
+export const REQUEST_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' }
 
 export const cell: React.CSSProperties = { padding: '6px 12px', borderBottom: '1px solid rgba(0, 0, 0, 0.06)', textAlign: 'left', verticalAlign: 'middle' }
 export const head: React.CSSProperties = { ...cell, fontWeight: 600, background: 'rgba(114, 46, 209, 0.1)' }
@@ -100,7 +127,9 @@ export interface Run {
   id: number
   name: string
   definition: string | null
+  /** Command line - with the definition's fixed arguments only for who defines jobs, else the command's name. */
   command: string
+  commandName: string
   state: string
   error: string | null
   exitCode: number | null
@@ -164,12 +193,13 @@ export const useErrorText = (): ((error: Error) => string) => {
 }
 
 /** fetch with the Studio session; throws the backend's message (translation key or text). */
-export const request = async <T, >(path: string, method = 'GET', body?: unknown): Promise<T> => {
+export const request = async <T, >(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> => {
   const response = await fetch(API + path, {
     method,
     credentials: 'same-origin',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    headers: body === undefined ? REQUEST_HEADERS : { ...REQUEST_HEADERS, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal
   })
   if (!response.ok) {
     const data = await response.json().catch(() => ({})) as { message?: string, detail?: string, params?: Record<string, string> }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Itspirit\JobRunnerBundle\Controller;
 
 use Cron\CronExpression;
+use Itspirit\JobRunnerBundle\Attribute\JobParameter;
 use Itspirit\JobRunnerBundle\Definition\DefinitionTransfer;
 use Itspirit\JobRunnerBundle\Definition\JobDefinition;
 use Itspirit\JobRunnerBundle\Definition\JobDefinitionRepository;
@@ -52,6 +53,21 @@ final class JobRunnerController extends AbstractController
 
     private const int MAX_INPUTS = 500;
 
+    /** Pages of MAX_INPUTS objects read at most for the input objects of a start form (permissions are checked in PHP). */
+    private const int MAX_INPUT_PAGES = 20;
+
+    /** Objects selected in a listing a job can be started for at once. */
+    public const int MAX_SELECTION = 10000;
+
+    /** Runs deleted by one "delete runs" request - the rest with the next one. */
+    public const int MAX_DELETE = 5000;
+
+    /** Uploads for file parameters per user within a day. */
+    public const int MAX_UPLOADS_PER_DAY = 50;
+
+    /** Runs shown per list of the overview. */
+    private const int OVERVIEW_LIST = 5;
+
     public function __construct(
         private readonly JobDefinitionRepository $definitions,
         private readonly CommandCatalog $commands,
@@ -64,6 +80,8 @@ final class JobRunnerController extends AbstractController
         private readonly array $logChannels = [],
         /** @var array{left: bool, right: bool} Job Runner icons in Studio's sidebars (job_runner.sidebar_icons) */
         private readonly array $sidebarIcons = ['left' => true, 'right' => true],
+        /** @var list<string> domains e-mail loggers may send to, empty = any (job_runner.email_domains) */
+        private readonly array $emailDomains = [],
     ) {
     }
 
@@ -99,8 +117,8 @@ final class JobRunnerController extends AbstractController
         return new JsonResponse([
             'definitions' => array_values(array_map(static fn (JobDefinition $definition) => [
                 ...$definition->toArray(),
-                // only who defines jobs sees fixed arguments and values, loggers (e-mail addresses) and access lists
-                ...($user->isAllowed(Installer::DEFINE) || $user->isAllowed(Installer::ADMIN) ? [] : ['arguments' => '', 'parameters' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT]),
+                // only who defines jobs sees fixed arguments and values, presets, loggers (e-mail addresses) and access lists (the start form gets what it needs from /form)
+                ...(self::defines($user) ? [] : ['arguments' => '', 'parameters' => [], 'presets' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT]),
                 'nextRun' => ScheduleTickHandler::nextRun($definition),
                 'canExecute' => $definition->canExecute($user),
             ], $visible)),
@@ -261,6 +279,9 @@ final class JobRunnerController extends AbstractController
                 if (false === filter_var($email, \FILTER_VALIDATE_EMAIL)) {
                     throw new BadRequestHttpException('job-runner.error.email-invalid');
                 }
+                if ([] !== $this->emailDomains && !\in_array(strtolower(substr((string) strrchr($email, '@'), 1)), $this->emailDomains, true)) {
+                    throw new BadRequestHttpException('job-runner.error.email-domain');
+                }
             }
             if ('email' === $logger['type'] && [] === ($logger['to'] ?? [])) {
                 throw new BadRequestHttpException('job-runner.error.email-missing');
@@ -413,17 +434,37 @@ final class JobRunnerController extends AbstractController
         return new JsonResponse(array_values(array_map(static fn (JobDefinition $d) => ['id' => $d->id, 'name' => $d->name, 'context' => $d->context], $jobs)));
     }
 
-    /** File for a "file" parameter: returns the token that is the parameter's value. */
+    /**
+     * File for a "file" parameter: returns the token that is the parameter's
+     * value. The upload belongs to the user (only they can start a job with
+     * it, ADR-0019): ?definition= a job the user may start that has a file
+     * parameter - or none, for who defines jobs (default values).
+     */
     #[Route('/uploads', name: 'upload', methods: ['POST'])]
     public function upload(Request $request): JsonResponse
     {
-        $this->user(Installer::EXECUTE);
+        $user = $this->user(Installer::EXECUTE);
+        $definitionId = (string) $request->query->get('definition', '');
+        if ('' === $definitionId) {
+            if (!self::defines($user)) {
+                throw new AccessDeniedHttpException();
+            }
+        } else {
+            $definition = $this->executable($definitionId, $user);
+            $types = array_column(array_column($this->commands->parameters($definition->command), 'input'), 'type');
+            if (!\in_array(JobParameter::FILE, $types, true)) {
+                throw new BadRequestHttpException('job-runner.error.upload-not-expected');
+            }
+        }
+        if ($this->files->uploadsSince((int) $user->getId(), time() - 86400) >= self::MAX_UPLOADS_PER_DAY) {
+            throw new BadRequestHttpException('job-runner.error.upload-limit');
+        }
         $file = $request->files->get('file');
         if (!$file instanceof UploadedFile || !$file->isValid()) {
             throw new BadRequestHttpException('job-runner.error.upload-failed');
         }
 
-        return new JsonResponse(['token' => $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName()), 'name' => $file->getClientOriginalName()]);
+        return new JsonResponse(['token' => $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId()), 'name' => $file->getClientOriginalName()]);
     }
 
     #[Route('/input-jobs', name: 'input_jobs', methods: ['GET'])]
@@ -435,28 +476,81 @@ final class JobRunnerController extends AbstractController
         return new JsonResponse(array_values(array_map(static fn (JobDefinition $d) => ['id' => $d->id, 'name' => $d->name, 'inputClass' => $d->inputClass], $jobs)));
     }
 
+    /** Runs, newest first: ?limit=&offset=&definition=; ?count=0 leaves out the total (automatic reloads). */
     #[Route('/runs', name: 'runs', methods: ['GET'])]
     public function runs(Request $request): JsonResponse
     {
         $user = $this->user(Installer::VIEW);
-        $visible = null;
-        if (!$user->isAllowed(Installer::DEFINE) && !$user->isAllowed(Installer::ADMIN)) {
-            $visible = array_map(static fn (JobDefinition $definition) => $definition->id, array_filter($this->definitions->all(), static fn (JobDefinition $definition) => $definition->canView($user)));
-        }
-
         $definition = $request->query->get('definition') ?: null;
-        $visibleTo = null === $visible ? null : ['owner' => (int) $user->getId(), 'definitions' => array_values($visible)];
+        $visibleTo = $this->visibleTo($user);
 
         return new JsonResponse([
-            'runs' => $this->runs->list($definition, $request->query->getInt('limit', 100), $visibleTo, $request->query->getInt('offset')),
-            'total' => $this->runs->count($definition, $visibleTo),
+            'runs' => $this->forUser($this->runs->list($definition, $request->query->getInt('limit', 100), $visibleTo, $request->query->getInt('offset')), $user),
+            'total' => '0' === $request->query->get('count') ? null : $this->runs->count($definition, $visibleTo),
         ]);
+    }
+
+    /**
+     * What the overview shows: running and queued runs, runs with errors of
+     * the last 24 hours (a few of each and their numbers) - for the runs the
+     * user sees.
+     */
+    #[Route('/overview', name: 'overview', methods: ['GET'])]
+    public function overview(): JsonResponse
+    {
+        $user = $this->user(Installer::VIEW);
+        $visibleTo = $this->visibleTo($user);
+        $active = $this->runs->active(self::OVERVIEW_LIST, $visibleTo);
+        $failed = $this->runs->failedSince(time() - 86400, self::OVERVIEW_LIST, $visibleTo);
+
+        return new JsonResponse([
+            'running' => $active['running'],
+            'queued' => $active['queued'],
+            'active' => $this->forUser($active['runs'], $user),
+            'errors' => $failed['count'],
+            'recentErrors' => $this->forUser($failed['runs'], $user),
+        ]);
+    }
+
+    /**
+     * Runs only of the jobs the user sees, and own runs - null: all (definers, admins).
+     *
+     * @return array{owner: int, definitions: list<string>}|null
+     */
+    private function visibleTo(User $user): ?array
+    {
+        if (self::defines($user)) {
+            return null;
+        }
+        $visible = array_map(static fn (JobDefinition $definition) => $definition->id, array_filter($this->definitions->all(), static fn (JobDefinition $definition) => $definition->canView($user)));
+
+        return ['owner' => (int) $user->getId(), 'definitions' => array_values($visible)];
+    }
+
+    /**
+     * Runs as the user may see them: the command line (with fixed arguments
+     * and values of the definition) only for who defines jobs, others get the
+     * command's name (ADR-0019).
+     *
+     * @param list<array<string, mixed>> $runs
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function forUser(array $runs, User $user): array
+    {
+        return self::defines($user) ? $runs : array_map(static fn (array $run) => ['command' => $run['commandName'], ...$run], $runs);
+    }
+
+    private static function defines(User $user): bool
+    {
+        return $user->isAllowed(Installer::DEFINE) || $user->isAllowed(Installer::ADMIN);
     }
 
     /**
      * Deletes ended runs with log and result files (job runner admins only,
      * regardless of the jobs' cleanup settings): {states (at least one),
-     * definition (null = all jobs), days (older than, 0 = any age)}.
+     * definition (null = all jobs), days (older than, 0 = any age)} - the
+     * oldest MAX_DELETE at a time ("more": call again).
      */
     #[Route('/runs/delete', name: 'runs_delete', methods: ['POST'])]
     public function deleteRuns(Request $request): JsonResponse
@@ -468,14 +562,16 @@ final class JobRunnerController extends AbstractController
             throw new BadRequestHttpException('job-runner.error.states-missing');
         }
         $days = max(0, (int) ($data['days'] ?? 0));
-        $ids = $this->runs->ended(($data['definition'] ?? null) ?: null, $states, 0 === $days ? \PHP_INT_MAX : time() - $days * 86400);
+        $ids = $this->runs->ended(($data['definition'] ?? null) ?: null, $states, 0 === $days ? \PHP_INT_MAX : time() - $days * 86400, self::MAX_DELETE + 1);
+        $more = \count($ids) > self::MAX_DELETE;
+        $ids = \array_slice($ids, 0, self::MAX_DELETE);
+        $this->runs->deleteMany($ids);
         foreach ($ids as $id) {
-            $this->runs->delete($id);
             @unlink($this->log->path($id));
             $this->files->delete($id);
         }
 
-        return new JsonResponse(['deleted' => \count($ids)]);
+        return new JsonResponse(['deleted' => \count($ids), 'more' => $more]);
     }
 
     /**
@@ -489,7 +585,7 @@ final class JobRunnerController extends AbstractController
         $run = $this->visibleRun($id);
         [$log, $offset] = $this->log->readFrom($id, max(0, $request->query->getInt('since')));
 
-        return new JsonResponse([...$run, 'log' => $log, 'logOffset' => $offset]);
+        return new JsonResponse([...$this->forUser([$run], $this->user(Installer::VIEW))[0], 'log' => mb_scrub($log, 'UTF-8'), 'logOffset' => $offset]);
     }
 
     /** A result file of the run (JobContext::addFile()). */
@@ -585,6 +681,9 @@ final class JobRunnerController extends AbstractController
      */
     private function selection(array $ids, User $user): array
     {
+        if (\count($ids) > self::MAX_SELECTION) {
+            throw new InvalidInput('job-runner.error.selection-too-large', ['max' => (string) self::MAX_SELECTION]);
+        }
         $objects = [];
         foreach ($ids as $id) {
             $object = Concrete::getById((int) $id);
@@ -648,7 +747,7 @@ final class JobRunnerController extends AbstractController
         }
         // Up to MAX_INPUTS the user may see - page by page, the permission filter is not in SQL.
         $inputs = [];
-        for ($offset = 0; \count($inputs) < self::MAX_INPUTS; $offset += self::MAX_INPUTS) {
+        for ($offset = 0, $page = 0; \count($inputs) < self::MAX_INPUTS && $page < self::MAX_INPUT_PAGES; $offset += self::MAX_INPUTS, ++$page) {
             /** @var DataObject\Listing\Concrete $listing */
             $listing = new $listingClass();
             $listing->setUnpublished(true);

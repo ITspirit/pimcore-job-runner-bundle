@@ -7,17 +7,23 @@ namespace Itspirit\JobRunnerBundle\Execution;
 use Itspirit\JobRunnerBundle\Definition\JobDefinitionRepository;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
+use Pimcore\Model\User;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
  * Starts the follow-up jobs of a run that ended (ADR-0009): as its owner, with
  * the values of the run for parameters of the same name if wanted. What
- * happened is written to the ended run's log.
+ * happened is written to the ended run's log. The owner must be allowed to
+ * start the follow-up job; a chain stops after MAX_DEPTH jobs in a row and
+ * after MAX_CHAIN_RUNS runs in all (ADR-0019).
  */
 final class FollowUpStarter
 {
     /** Chains longer than this stop - a job may follow itself. */
     public const int MAX_DEPTH = 10;
+
+    /** A chain that started this many runs (a job following several jobs, or itself twice) starts no more. */
+    public const int MAX_CHAIN_RUNS = 100;
 
     public function __construct(
         private readonly JobDefinitionRepository $definitions,
@@ -36,15 +42,28 @@ final class FollowUpStarter
         if ([] === $followUps) {
             return;
         }
-        if ((int) ($this->runs->context($run['id'])['chainDepth'] ?? 0) >= self::MAX_DEPTH) {
+        $context = $this->runs->context($run['id']) ?? [];
+        if ((int) ($context['chainDepth'] ?? 0) >= self::MAX_DEPTH) {
             $this->log->append($run['id'], \sprintf('Follow-up jobs not started: chain longer than %d jobs.', self::MAX_DEPTH), true);
 
             return;
         }
+        $chain = (int) ($context['chain'] ?? $run['id']);
+        $owner = $run['ownerId'] > 0 ? User::getById((int) $run['ownerId']) : null;
         foreach ($followUps as $followUp) {
             $definition = $this->definitions->get($followUp['job']);
             if (null === $definition) {
                 $this->log->append($run['id'], \sprintf('Follow-up job "%s" does not exist.', $followUp['job']), true);
+                continue;
+            }
+            if ($this->runs->chainCount($chain) >= self::MAX_CHAIN_RUNS) {
+                $this->log->append($run['id'], \sprintf('Follow-up jobs not started: the chain already started %d runs.', self::MAX_CHAIN_RUNS), true);
+
+                return;
+            }
+            // The starter of the run must be allowed to start the follow-up job (its access list); runs without a starter (schedules) start it as configured.
+            if ($run['ownerId'] > 0 && $definition->active && (null === $owner || !$owner->isActive() || !$definition->canExecute($owner))) {
+                $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s may not start it.', $definition->name, $owner?->getName() ?? 'the starter'), true);
                 continue;
             }
             try {

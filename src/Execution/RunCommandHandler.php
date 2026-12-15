@@ -72,14 +72,17 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
 
             $process = new Process($commandLine, $this->projectDir, [JobContext::RUN_ID_VARIABLE => (string) $runId], null, null);
             $process->disableOutput(); // the output goes to the log by the callback, Process must not keep it too
-            $this->log->append($runId, \sprintf('Start: %s', null === $shell ? 'bin/console '.implode(' ', \array_slice($commandLine, 2)) : implode(' ', $commandLine)));
-            $process->start(fn (string $type, string $output) => $this->log->append($runId, $output, Process::ERR === $type));
+            // Without the arguments: fixed values of the definition are only shown to who defines jobs (ADR-0019).
+            $this->log->append($runId, \sprintf('Start: %s', null === $shell ? 'bin/console '.$config['command'] : implode(' ', $commandLine)));
+            $lines = new LogLines(fn (string $text, bool $error) => $this->log->append($runId, $text, $error));
+            $process->start(static fn (string $type, string $output) => $lines->add($output, Process::ERR === $type));
             $this->runs->mergeContext($runId, ['pid' => $process->getPid(), 'host' => gethostname() ?: null, 'heartbeat' => time()]);
             $timeout = 60 * (int) ($this->getEnvironmentVariables($message)['timeout'] ?? 0);
 
             $started = $lastCheck = $lastHeartbeat = microtime(true);
             while ($process->isRunning()) {
-                usleep(200_000);
+                // short pauses while the command writes (its pipe must not fill up), longer ones while it is quiet
+                usleep($lines->received() ? 10_000 : 200_000);
                 if ($this->stopping) {
                     $process->stop(10);
                     break;
@@ -90,12 +93,14 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
                 $lastCheck = microtime(true);
                 if (!$this->isActive($runId)) {
                     $process->stop(10);
+                    $lines->flush();
                     $this->log->append($runId, 'Cancelled - process stopped.');
 
                     return;
                 }
                 if ($timeout > 0 && $lastCheck - $started > $timeout) {
                     $process->stop(10);
+                    $lines->flush();
                     $this->log->append($runId, \sprintf('Timeout after %d minutes - process stopped.', $timeout / 60), true);
 
                     throw new \RuntimeException(\sprintf('Timeout after %d minutes.', $timeout / 60));
@@ -106,6 +111,7 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
                 }
             }
 
+            $lines->flush();
             $exitCode = (int) $process->getExitCode();
             $this->log->append($runId, \sprintf('End: exit code %d', $exitCode));
             $this->runs->mergeContext($runId, ['exitCode' => $exitCode]);
@@ -119,6 +125,7 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
             }
         } finally {
             $this->runs->handling($runId, -1);
+            $this->stopping = false; // a stop signal belongs to the command it arrived during, not to a next one
         }
     }
 
@@ -132,6 +139,6 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
     /** @phpstan-impure the state changes while the command runs (cancel) */
     private function isActive(int $runId): bool
     {
-        return JobRunStates::RUNNING === $this->jobRunRepository->getJobRunById($runId, true)->getState();
+        return JobRunStates::RUNNING->value === $this->runs->state($runId);
     }
 }

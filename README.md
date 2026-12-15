@@ -97,7 +97,14 @@ job_runner:
         build-shop: { url: '%env(SHOP_BUILD_URL)%', method: POST, headers: { Authorization: 'Bearer %env(SHOP_TOKEN)%' }, body: '{"full":true}' }
     messages:
         reindex: { class: App\Message\Reindex, description: 'Rebuild the search index' }
+    # A run's log stops at this size (MB) with a line saying so, 0 = no limit. Default: 100
+    max_log_size: 100
+    # E-mail loggers may only send to these domains (empty = any). Default: []
+    email_domains: ['example.com']
 ```
+
+A webhook logs its answer only with `log_response: true` (its first 2000 characters):
+`build-shop: { url: ..., log_response: true }`.
 
 Per job (Studio): schedule (cron expression, preset or input object), max. parallel runs
 (default 1, queued runs count), timeout in minutes, loggers, access (users/roles who may start or
@@ -116,12 +123,13 @@ Without loggers the starter gets a Studio notification. The old `notify` setting
 **Follow-up jobs** (chains): a job names jobs to start when one of its runs ends - on success
 (finished), on errors (finished with errors, failed) or always; never after cancelling. They start
 as the same user, optionally with the run's values for parameters of the same name; what happened
-is in the ended run's log, the follow-up run links back to it (`previous`). Chains stop after 10
-jobs (a job may follow itself).
+is in the ended run's log, the follow-up run links back to it (`previous`). A follow-up job starts
+only if the user who started the run may start it. Chains stop after 10 jobs in a row and after 100
+runs in all (a job may follow itself).
 
 **Shell commands** run as own process like console commands (log, cancel, timeout; no start
-form). **Webhooks** send the configured request; the status and the beginning of the answer are
-logged, a status other than 2xx fails the run. **Messages** are created from the start form - the
+form). **Webhooks** send the configured request; the status is logged (the answer only with
+`log_response`), a status other than 2xx fails the run. **Messages** are created from the start form - the
 class's `#[JobParameter]` attributes, constructor arguments of the same name - and dispatched; the
 run ends when the message is dispatched, its handler runs on its own transport.
 
@@ -244,15 +252,20 @@ several workers share the elements. Start more `job-runner-worker` processes for
 use Itspirit\JobRunnerBundle\Attribute\{AsJob, JobParameter, JobStep};
 use Itspirit\JobRunnerBundle\Job\JobInterface;
 use Itspirit\JobRunnerBundle\JobContext;
+use Pimcore\Model\DataObject\Product;
+use Pimcore\Model\Element\{ElementDescriptor, ElementInterface};
 
 #[AsJob('app:translate-products', description: 'Translates the products of a folder')]
 #[JobParameter('folder', type: JobParameter::FOLDER, required: true)]
 #[JobParameter('languages', type: JobParameter::LANGUAGE, multiple: true)]
 final class TranslateProducts implements JobInterface
 {
-    public function elements(array $values): iterable  // when the job starts
+    public function elements(array $values): iterable  // when the job starts: ids, not objects
     {
-        return Product::getList(['condition' => 'path LIKE ?', 'conditionVariables' => [$values['folder'].'/%']]);
+        $products = new Product\Listing();
+        $products->setCondition('path LIKE ?', [rtrim($values['folder'], '/').'/%']);
+
+        return array_map(static fn ($id) => new ElementDescriptor('object', (int) $id), $products->loadIdList());
     }
 
     #[JobStep]
@@ -302,8 +315,16 @@ final class TranslateProducts implements JobInterface
 - **Several hosts:** the parallel limit (`maxParallel`) and schedules count under a Symfony lock -
   with workers on more than one host configure a shared lock store (`framework.lock`, e.g. Redis or
   the database).
-- **Uploads** for file parameters are limited by PHP only (`upload_max_filesize`, `post_max_size`)
-  and deleted after 30 days.
+- **Updates:** after updating the bundle run its database migrations:
+  `bin/console doctrine:migrations:migrate --prefix='Itspirit\JobRunnerBundle'` (1.0: the run index
+  table `job_runner_run`, filled from the existing runs). New installations get it from
+  `pimcore:bundle:install`.
+- **Uploads** for file parameters are limited by PHP (`upload_max_filesize`, `post_max_size`) and
+  to 50 per user and day, and deleted after 30 days. An upload belongs to its uploader.
+- **Maintenance** deletes at most 2000 runs per call (the rest next time) and reports the end of
+  runs whose report was lost (e.g. a worker crashed right after the end) within a day. If the
+  watchdog fails a run whose command still runs on the same host, it stops that command.
+- **Logs** stop at `max_log_size` (100 MB by default); lines are written whole.
 - **Logs and files** of runs deleted otherwise (e.g. by the engine's own clean-up) are removed by
   the maintenance task after a day.
 
@@ -317,7 +338,17 @@ final class TranslateProducts implements JobInterface
   the command line (visible to `ps` on the host). Keep secrets in the environment or a credential
   store the command reads - not in job parameters. Users without `job_runner_define` do not get the
   fixed arguments, parameter overrides, loggers and access lists of a job.
-- Webhooks are logged without their query string; headers and body are never logged.
+- Webhooks are logged as scheme, host and path (no credentials, no query string); headers and body
+  are never logged, the answer only with `log_response`.
+- Users without `job_runner_define` see a run's command without its arguments.
+- Requests that change something (POST, PUT, DELETE) must send `X-Requested-With: XMLHttpRequest`
+  (CSRF protection; Studio does). Scripts calling the API must send it, too.
+- `allowed_commands` matches command names, not aliases; `job-runner:start` is never allowed
+  (it starts jobs without the permissions of Studio).
+- Follow-up jobs start only if the run's starter may start them.
+- With `email_domains`, e-mail loggers cannot send run logs outside the organisation.
+- Personal data: runs store the starter's user id and the values entered; logs and result files
+  may contain whatever the command writes. Clean-up (`keep_days`, the job's clean-up) deletes them.
 - The end of a run is published to the starter's own Studio Mercure topic only (run id, job id,
   state, owner - no output or values).
 

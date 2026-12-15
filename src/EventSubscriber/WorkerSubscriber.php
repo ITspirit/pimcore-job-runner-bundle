@@ -28,7 +28,10 @@ use Symfony\Component\Messenger\Transport\Receiver\ReceiverInterface;
  * - after the engine finished a run (its listener has priority 0) whose
  *   command reported warnings: "finished with errors" - the engine only
  *   knows failed steps;
- * - then reports the end of the run (RunNotifier).
+ * - completes the progress of a finished run (job class steps report with a
+ *   delay, ADR-0019);
+ * - then reports the end of the run (RunNotifier; the maintenance task
+ *   reports runs whose end was missed here).
  */
 final class WorkerSubscriber implements EventSubscriberInterface
 {
@@ -53,7 +56,7 @@ final class WorkerSubscriber implements EventSubscriberInterface
     public function onReceived(WorkerMessageReceivedEvent $event): void
     {
         $message = $event->getEnvelope()->getMessage();
-        if (!self::isRunMessage($message) || null !== $this->runs->context($message->getJobRunId())) {
+        if (!self::isRunMessage($message) || null !== $this->runs->state($message->getJobRunId())) {
             return;
         }
         $event->shouldHandle(false);
@@ -71,13 +74,22 @@ final class WorkerSubscriber implements EventSubscriberInterface
             return;
         }
         $id = $message->getJobRunId();
-        if (($this->runs->context($id)['warningCount'] ?? 0) > 0) {
-            $this->runs->markFinishedWithErrors($id);
+        try {
+            // A job class has many messages: only the last one ends the run.
+            if (\in_array($this->runs->state($id), ['running', 'not_started', null], true)) {
+                return;
+            }
+            if ($this->runs->warningCount($id) > 0) {
+                $this->runs->markFinishedWithErrors($id);
+            }
+            $this->runs->completeProgress($id);
+        } catch (\Throwable $e) {
+            // never stop the worker - the maintenance task reports the run later
+            $this->logger->error('Job Runner: end of run {run} could not be processed: {error}', ['run' => $id, 'error' => $e->getMessage(), 'exception' => $e]);
+
+            return;
         }
-        // A job class has many messages: only the last one ends the run.
-        if ('running' !== ($this->runs->get($id)['state'] ?? null)) {
-            $this->notifier->notify($id);
-        }
+        $this->notifier->notify($id);
     }
 
     public function onFailed(WorkerMessageFailedEvent $event): void

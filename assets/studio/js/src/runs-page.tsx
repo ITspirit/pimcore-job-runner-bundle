@@ -2,19 +2,30 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from '@pimcore/studio-ui-bundle/app'
 import { Alert, Button, Card, Checkbox, Content, InputNumber, Modal, Pagination, Popconfirm, Select, Toolbar, useMessage } from '@pimcore/studio-ui-bundle/components'
 import { useElementHelper } from '@pimcore/studio-ui-bundle/modules/element'
-import { API, Action, loadWhenVisible, type Artifact, type Definition, type Permissions, type Run, type RunEndState, RunProgress, StateTag, cell, formatDuration, formatTime, head, request, useErrorText } from './shared'
+import { API, Action, type Artifact, type Definition, type Permissions, type Run, type RunEndState, RunProgress, StateTag, cell, formatDuration, formatTime, head, request, useErrorText, usePolling } from './shared'
 
 /** Refresh interval while a run is running (ms). */
 const REFRESH = 2000
 
-/** The log, error lines ("!" after the time) red. */
-const Log: React.FC<{ text: string }> = ({ text }) => (
+/** The end of the log kept in the browser while following a run (characters) - the download has all. */
+const MAX_LOG = 512 * 1024
+
+/** The last MAX_LOG characters of the text, from a line start. */
+const logTail = (text: string): string => {
+  if (text.length <= MAX_LOG) return text
+  const tail = text.slice(-MAX_LOG)
+  return tail.slice(tail.indexOf('\n') + 1)
+}
+
+/** The log, error lines ("!" after the time) red - rendered again only when the text changes. */
+const Log = React.memo<{ text: string }>(({ text }) => (
   <>
     { text.split('\n').map((line, index) => /^\S+ \S+ ! /.test(line)
       ? <div key={ index } style={ { color: '#ff7875' } }>{ line }</div>
       : <div key={ index }>{ line === '' ? '\u00a0' : line }</div>) }
   </>
-)
+))
+Log.displayName = 'Log'
 
 const END_STATES: RunEndState[] = ['finished', 'finished_with_errors', 'failed', 'cancelled']
 
@@ -32,8 +43,12 @@ const DeleteRunsModal: React.FC<{ jobs: Definition[], onClose: (deleted: boolean
   const [busy, setBusy] = useState(false)
   const submit = (): void => {
     setBusy(true)
-    request<{ deleted: number }>('/runs/delete', 'POST', { states, definition, days })
-      .then(({ deleted }) => { void message.success(t('job-runner.runs-deleted', { count: deleted })); onClose(true) })
+    request<{ deleted: number, more: boolean }>('/runs/delete', 'POST', { states, definition, days })
+      .then(({ deleted, more }) => {
+        void message.success(t('job-runner.runs-deleted', { count: deleted }))
+        if (more) void message.info(t('job-runner.runs-deleted-more'))
+        onClose(true)
+      })
       .catch((e: Error) => { void message.error(errorText(e)); setBusy(false) })
   }
 
@@ -94,25 +109,21 @@ const RunDetail: React.FC<{ id: number, canCancel: (run: Run) => boolean, canSta
   const log = useRef<HTMLPreElement>(null)
   const follow = useRef(true)
 
-  const load = useCallback(() => {
-    request<Run>(`/runs/${id}?since=${offset.current}`)
+  const load = useCallback(async () => {
+    await request<Run>(`/runs/${id}?since=${offset.current}`)
       .then((data) => {
         offset.current = data.logOffset ?? offset.current
-        if (data.log !== undefined && data.log !== '') setLogText((text) => text + data.log)
+        if (data.log !== undefined && data.log !== '') setLogText((text) => logTail(text + data.log))
         setRun(data)
       })
       .catch((e: Error) => { void message.error(errorText(e)) })
   }, [id])
-  useEffect(load, [load])
-  useEffect(() => {
-    if (run?.state !== 'running') return
-    const timer = setTimeout(() => { loadWhenVisible(load) }, REFRESH)
-    return () => { clearTimeout(timer) }
-  }, [run])
+  useEffect(() => { void load() }, [load])
+  usePolling(load, REFRESH, run?.state === 'running')
   useEffect(() => { if (follow.current) log.current?.scrollTo(0, log.current.scrollHeight) }, [logText])
 
   const cancel = (): void => {
-    request(`/runs/${id}/cancel`, 'POST').then(() => { load(); onChanged() }).catch((e: Error) => { void message.error(errorText(e)) })
+    request(`/runs/${id}/cancel`, 'POST').then(() => { void load(); onChanged() }).catch((e: Error) => { void message.error(errorText(e)) })
   }
 
   const rerun = (): void => {
@@ -244,23 +255,33 @@ export const RunsPage: React.FC<{ run?: number }> = ({ run: requested }) => {
   const [jobs, setJobs] = useState<Definition[]>([])
   const [deleting, setDeleting] = useState(false)
 
-  const load = useCallback(() => {
-    request<{ runs: Run[], total: number }>(`/runs?limit=${pageSize}&offset=${(page - 1) * pageSize}`)
-      .then((data) => { setRuns(data.runs); setTotal(data.total); setError(undefined) })
-      .catch((e: Error) => { setError(errorText(e)) })
+  // the latest request wins: one still running is aborted (no older answer overwrites a newer one)
+  const pending = useRef<AbortController>()
+  const fetchRuns = useCallback(async (withTotal: boolean) => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    await request<{ runs: Run[], total: number | null }>(`/runs?limit=${pageSize}&offset=${(page - 1) * pageSize}${withTotal ? '' : '&count=0'}`, 'GET', undefined, controller.signal)
+      .then((data) => { setRuns(data.runs); if (data.total !== null) setTotal(data.total); setError(undefined) })
+      .catch((e: Error) => { if (!controller.signal.aborted) setError(errorText(e)) })
   }, [page, pageSize])
+  const load = useCallback(() => { void fetchRuns(true) }, [fetchRuns])
+  // automatic reloads without counting all runs again
+  const reload = useCallback(async () => { await fetchRuns(false) }, [fetchRuns])
   useEffect(() => {
     request<{ permissions: Permissions, userId: number, definitions: Definition[] }>('/definitions')
       .then((data) => { setPermissions(data.permissions); setUserId(data.userId); setJobs(data.definitions) })
       .catch(() => {})
   }, [])
   useEffect(load, [load])
+  useEffect(() => () => { pending.current?.abort() }, [])
   useEffect(() => {
-    // the end of a run (Mercure) reloads at once; the interval pauses while the browser tab is hidden
+    // the end of a run (Mercure) reloads at once
     window.addEventListener('job-runner:run-ended', load)
-    const timer = refresh === 0 ? undefined : setInterval(() => { if (!document.hidden) load() }, refresh)
-    return () => { window.removeEventListener('job-runner:run-ended', load); clearInterval(timer) }
-  }, [refresh, load])
+    return () => { window.removeEventListener('job-runner:run-ended', load) }
+  }, [load])
+  // the next reload after the last one ended; paused while the browser tab is hidden
+  usePolling(reload, refresh)
   const changeInterval = (value: number): void => { setRefresh(value); localStorage.setItem(INTERVAL_KEY, String(value)) }
   useEffect(() => { if (requested !== undefined) { setSelected(requested); load() } }, [requested])
   useEffect(() => {

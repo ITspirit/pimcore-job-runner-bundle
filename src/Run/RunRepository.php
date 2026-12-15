@@ -10,11 +10,23 @@ use Pimcore\Model\User;
 
 /**
  * Read access to the runs of the Job Runner: Generic Execution Engine runs
- * with execution context job_runner.
+ * with execution context job_runner. Lists, counts and clean-up go through
+ * the bundle's own index table job_runner_run (definition, owner, creation,
+ * chain - ADR-0019): the engine's table has the definition only inside its
+ * JSON context, which no index can cover.
  */
 final class RunRepository
 {
     private const string TABLE = 'generic_execution_engine_job_run';
+
+    /** One row per run, removed with the run (foreign key, ON DELETE CASCADE). */
+    public const string INDEX_TABLE = 'job_runner_run';
+
+    /** States of runs that have not ended. */
+    private const string ACTIVE_STATES = "('running', 'not_started')";
+
+    /** Rows deleted per statement. */
+    private const int DELETE_CHUNK = 500;
 
     /**
      * What a run's row is read with: not the serialized job (with all
@@ -22,13 +34,59 @@ final class RunRepository
      * of a listing selection (their number only) - and no column the engine
      * added later (jobName), the name is in the context.
      */
-    private const string COLUMNS = "id, state, ownerId, creationDate, modificationDate, JSON_REMOVE(COALESCE(context, '{}'), '$.selection') AS context, JSON_LENGTH(context, '$.selection') AS selectionCount";
+    private const string COLUMNS = "r.id, r.state, r.ownerId, r.creationDate, r.modificationDate, JSON_REMOVE(COALESCE(r.context, '{}'), '$.selection') AS context, JSON_LENGTH(r.context, '$.selection') AS selectionCount";
 
     /** Runs not handled by a worker for this long (queued, between steps) count as lost. */
     public const int LOST_AFTER = 86400;
 
     public function __construct(private readonly Connection $db)
     {
+    }
+
+    /**
+     * Creates the index table and fills it from the existing runs (installer
+     * and migration; may run again).
+     */
+    public static function createIndexTable(Connection $db): void
+    {
+        foreach (self::indexTableSql() as $sql) {
+            $db->executeStatement($sql);
+        }
+    }
+
+    /** @return list<string> */
+    public static function indexTableSql(): array
+    {
+        return [
+            'CREATE TABLE IF NOT EXISTS '.self::INDEX_TABLE.' (
+                id INT UNSIGNED NOT NULL,
+                definition VARCHAR(190) NOT NULL DEFAULT \'\',
+                ownerId INT NULL,
+                created INT NOT NULL DEFAULT 0,
+                chain INT UNSIGNED NULL,
+                PRIMARY KEY (id),
+                KEY definition_id (definition, id),
+                KEY owner_id (ownerId, id),
+                KEY created (created),
+                KEY chain (chain),
+                CONSTRAINT fk_'.self::INDEX_TABLE.'_id FOREIGN KEY (id) REFERENCES '.self::TABLE.' (id) ON DELETE CASCADE
+            ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+            'INSERT IGNORE INTO '.self::INDEX_TABLE.' (id, definition, ownerId, created, chain)
+                SELECT id, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(context, \'$.definition\')), \'\'), ownerId, creationDate, CAST(JSON_EXTRACT(context, \'$.chain\') AS UNSIGNED)
+                FROM '.self::TABLE.' WHERE executionContext = \''.JobStarter::EXECUTION_CONTEXT.'\'',
+        ];
+    }
+
+    /**
+     * Index row of a new run - written by the starter under its lock, before
+     * the limit of the next start is counted.
+     */
+    public function register(int $id, string $definitionId, int $ownerId, int $created, ?int $chain): void
+    {
+        $this->db->executeStatement(
+            'INSERT INTO '.self::INDEX_TABLE.' (id, definition, ownerId, created, chain) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE definition = VALUES(definition)',
+            [$id, $definitionId, $ownerId, $created, $chain],
+        );
     }
 
     /**
@@ -40,7 +98,18 @@ final class RunRepository
     public function list(?string $definitionId = null, int $limit = 100, ?array $visibleTo = null, int $offset = 0): array
     {
         [$where, $params] = $this->where($definitionId, $visibleTo);
-        $rows = $this->db->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM '.self::TABLE.$where.' ORDER BY id DESC LIMIT '.max(1, min($limit, 1000)).' OFFSET '.max(0, $offset), $params);
+        $rows = $this->db->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'.$where.' ORDER BY j.id DESC LIMIT '.max(1, min($limit, 1000)).' OFFSET '.max(0, $offset), $params);
+
+        return $this->withErrors($rows);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function withErrors(array $rows): array
+    {
         $errors = $this->errors(array_map(static fn (array $row) => (int) $row['id'], $rows));
 
         return array_map(fn (array $row) => $this->toArray($row, $errors[(int) $row['id']] ?? null), $rows);
@@ -55,7 +124,43 @@ final class RunRepository
     {
         [$where, $params] = $this->where($definitionId, $visibleTo);
 
-        return (int) $this->db->fetchOne('SELECT COUNT(*) FROM '.self::TABLE.$where, $params);
+        return (int) $this->db->fetchOne('SELECT COUNT(*) FROM '.self::INDEX_TABLE.' j'.$where, $params);
+    }
+
+    /**
+     * Running and queued runs (newest first) and their numbers by state.
+     *
+     * @param array{owner: int, definitions: list<string>}|null $visibleTo
+     *
+     * @return array{runs: list<array<string, mixed>>, running: int, queued: int}
+     */
+    public function active(int $limit, ?array $visibleTo = null): array
+    {
+        [$where, $params] = $this->where(null, $visibleTo);
+        $where .= ('' === $where ? ' WHERE' : ' AND').' r.state IN '.self::ACTIVE_STATES;
+        $counts = $this->db->fetchAllKeyValue('SELECT r.state, COUNT(*) FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'.$where.' GROUP BY r.state', $params);
+        $rows = $this->db->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'.$where.' ORDER BY j.id DESC LIMIT '.max(1, $limit), $params);
+
+        return ['runs' => $this->withErrors($rows), 'running' => (int) ($counts['running'] ?? 0), 'queued' => (int) ($counts['not_started'] ?? 0)];
+    }
+
+    /**
+     * Runs created since $since that ended with errors (failed, finished with
+     * errors), newest first, and their number.
+     *
+     * @param array{owner: int, definitions: list<string>}|null $visibleTo
+     *
+     * @return array{runs: list<array<string, mixed>>, count: int}
+     */
+    public function failedSince(int $since, int $limit, ?array $visibleTo = null): array
+    {
+        [$where, $params] = $this->where(null, $visibleTo);
+        $where .= ('' === $where ? ' WHERE' : ' AND')." j.created >= ? AND r.state IN ('failed', 'finished_with_errors')";
+        $params[] = $since;
+        $count = (int) $this->db->fetchOne('SELECT COUNT(*) FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'.$where, $params);
+        $rows = $this->db->fetchAllAssociative('SELECT '.self::COLUMNS.' FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'.$where.' ORDER BY j.id DESC LIMIT '.max(1, $limit), $params);
+
+        return ['runs' => $this->withErrors($rows), 'count' => $count];
     }
 
     /**
@@ -65,19 +170,19 @@ final class RunRepository
      */
     private function where(?string $definitionId, ?array $visibleTo): array
     {
-        $sql = ' WHERE executionContext = ?';
-        $params = [JobStarter::EXECUTION_CONTEXT];
+        $conditions = [];
+        $params = [];
         if (null !== $visibleTo) {
             $definitions = $visibleTo['definitions'] ?: [''];
-            $sql .= ' AND (ownerId = ? OR JSON_UNQUOTE(JSON_EXTRACT(context, \'$.definition\')) IN ('.implode(', ', array_fill(0, \count($definitions), '?')).'))';
-            $params = [...$params, $visibleTo['owner'], ...$definitions];
+            $conditions[] = '(j.ownerId = ? OR j.definition IN ('.implode(', ', array_fill(0, \count($definitions), '?')).'))';
+            $params = [$visibleTo['owner'], ...$definitions];
         }
         if (null !== $definitionId) {
-            $sql .= ' AND JSON_UNQUOTE(JSON_EXTRACT(context, \'$.definition\')) = ?';
+            $conditions[] = 'j.definition = ?';
             $params[] = $definitionId;
         }
 
-        return [$sql, $params];
+        return [[] === $conditions ? '' : ' WHERE '.implode(' AND ', $conditions), $params];
     }
 
     /**
@@ -128,10 +233,10 @@ final class RunRepository
             }
             $context = json_decode((string) $stored, true) ?: [];
             if (null !== $total || $advance > 0) {
-                $context['progress'] = [
-                    'total' => $total ?? (int) ($context['progress']['total'] ?? 0),
-                    'done' => (null === $total ? (int) ($context['progress']['done'] ?? 0) : 0) + $advance,
-                ];
+                $newTotal = $total ?? (int) ($context['progress']['total'] ?? 0);
+                $done = (null === $total ? (int) ($context['progress']['done'] ?? 0) : 0) + $advance;
+                // a late report of a worker after the run was completed (completeProgress()) does not go beyond the total
+                $context['progress'] = ['total' => $newTotal, 'done' => $newTotal > 0 ? min($newTotal, $done) : $done];
             }
             if (null !== $message) {
                 $context['message'] = $message;
@@ -172,9 +277,64 @@ final class RunRepository
     public function activeCount(string $definitionId): int
     {
         return (int) $this->db->fetchOne(
-            'SELECT COUNT(*) FROM '.self::TABLE." WHERE executionContext = ? AND state IN ('running', 'not_started') AND JSON_UNQUOTE(JSON_EXTRACT(context, '$.definition')) = ?",
-            [JobStarter::EXECUTION_CONTEXT, $definitionId],
+            'SELECT COUNT(*) FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id WHERE j.definition = ? AND r.state IN '.self::ACTIVE_STATES,
+            [$definitionId],
         );
+    }
+
+    /** State of the run (null if it does not exist) - a cheap read for handlers and cancel checks. */
+    public function state(int $id): ?string
+    {
+        $state = $this->db->fetchOne('SELECT state FROM '.self::TABLE.' WHERE id = ?', [$id]);
+
+        return false === $state ? null : (string) $state;
+    }
+
+    /** Creation time of the run (Unix timestamp), null if it does not exist. */
+    public function created(int $id): ?int
+    {
+        $created = $this->db->fetchOne('SELECT creationDate FROM '.self::TABLE.' WHERE id = ?', [$id]);
+
+        return false === $created ? null : (int) $created;
+    }
+
+    /** Number of warnings the run reported. */
+    public function warningCount(int $id): int
+    {
+        return (int) $this->db->fetchOne("SELECT CAST(COALESCE(JSON_EXTRACT(context, '$.warningCount'), 0) AS SIGNED) FROM ".self::TABLE.' WHERE id = ?', [$id]);
+    }
+
+    /**
+     * A run that finished: its progress complete (job class steps on several
+     * workers report their last steps with a delay, ADR-0019).
+     */
+    public function completeProgress(int $id): void
+    {
+        $this->db->executeStatement(
+            'UPDATE '.self::TABLE." SET context = JSON_SET(context, '$.progress.done', JSON_EXTRACT(context, '$.progress.total')) WHERE id = ? AND state IN ('finished', 'finished_with_errors') AND JSON_EXTRACT(context, '$.progress.total') IS NOT NULL",
+            [$id],
+        );
+    }
+
+    /** Runs of the chain that begins with run $root (follow-up jobs, ADR-0019). */
+    public function chainCount(int $root): int
+    {
+        return (int) $this->db->fetchOne('SELECT COUNT(*) FROM '.self::INDEX_TABLE.' WHERE chain = ?', [$root]);
+    }
+
+    /**
+     * Ended runs created since $since whose end was not reported, and that
+     * have not changed for $quietFor seconds (a worker may still be at it) -
+     * reported later by the maintenance task.
+     *
+     * @return list<int>
+     */
+    public function unreported(int $since, int $quietFor = 300): array
+    {
+        return array_map('intval', $this->db->fetchFirstColumn(
+            'SELECT j.id FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id WHERE j.created >= ? AND r.state NOT IN '.self::ACTIVE_STATES." AND JSON_EXTRACT(r.context, '$.notified') IS NULL AND r.modificationDate < ? ORDER BY j.id LIMIT 500",
+            [$since, time() - $quietFor],
+        ));
     }
 
     /**
@@ -218,31 +378,66 @@ final class RunRepository
 
     /**
      * Ended runs of the definition (null = of all) in the states (none =
-     * all), last changed before $before.
+     * all), last changed before $before - at most $limit, oldest first.
      *
      * @param list<string> $states
      *
      * @return list<int>
      */
-    public function ended(?string $definitionId, array $states = [], int $before = \PHP_INT_MAX): array
+    public function ended(?string $definitionId, array $states = [], int $before = \PHP_INT_MAX, int $limit = 1000): array
     {
-        return array_values(array_map(
-            static fn (array $run) => $run['id'],
-            array_filter($this->endedRuns(), static fn (array $run) => (null === $definitionId || $run['definition'] === $definitionId)
-                && $run['modified'] < $before && ([] === $states || \in_array($run['state'], $states, true))),
-        ));
+        $sql = 'SELECT j.id FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id WHERE r.state NOT IN '.self::ACTIVE_STATES.' AND r.modificationDate < ?';
+        $params = [min($before, 2_147_483_647)];
+        if (null !== $definitionId) {
+            $sql .= ' AND j.definition = ?';
+            $params[] = $definitionId;
+        }
+        if ([] !== $states) {
+            $sql .= ' AND r.state IN ('.implode(', ', array_fill(0, \count($states), '?')).')';
+            $params = [...$params, ...$states];
+        }
+
+        return array_map('intval', $this->db->fetchFirstColumn($sql.' ORDER BY j.id LIMIT '.max(1, $limit), $params));
     }
 
     /**
-     * All ended runs, newest first, in one query (clean-up).
+     * What the clean-up of a job deletes (ADR-0014): its ended runs except the
+     * newest $keep, of the states (none = all), last changed before $before -
+     * at most $limit, oldest first.
      *
-     * @return list<array{id: int, state: string, modified: int, definition: string}>
+     * @param list<string> $states
+     *
+     * @return list<int>
      */
-    public function endedRuns(): array
+    public function cleanupCandidates(string $definitionId, array $states, int $before, int $keep, int $limit): array
     {
-        return array_map(static fn (array $row) => ['id' => (int) $row['id'], 'state' => (string) $row['state'], 'modified' => (int) $row['modificationDate'], 'definition' => (string) $row['definition']], $this->db->fetchAllAssociative(
-            "SELECT id, state, modificationDate, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(context, '$.definition')), '') AS definition FROM ".self::TABLE." WHERE executionContext = ? AND state NOT IN ('running', 'not_started') ORDER BY id DESC",
-            [JobStarter::EXECUTION_CONTEXT],
+        // The newest $keep ended runs stay, whatever their state and age.
+        $sql = 'SELECT t.id FROM (SELECT j.id, r.state, r.modificationDate FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id'
+            .' WHERE j.definition = ? AND r.state NOT IN '.self::ACTIVE_STATES.' ORDER BY j.id DESC LIMIT 2147483647 OFFSET '.max(0, $keep).') t WHERE t.modificationDate < ?';
+        $params = [$definitionId, $before];
+        if ([] !== $states) {
+            $sql .= ' AND t.state IN ('.implode(', ', array_fill(0, \count($states), '?')).')';
+            $params = [...$params, ...$states];
+        }
+
+        return array_map('intval', $this->db->fetchFirstColumn($sql.' ORDER BY t.id LIMIT '.max(1, $limit), $params));
+    }
+
+    /**
+     * Ended runs of jobs other than $definitionIds (deleted jobs), last
+     * changed before $before - at most $limit, oldest first.
+     *
+     * @param list<string> $definitionIds
+     *
+     * @return list<int>
+     */
+    public function endedOfOtherJobs(array $definitionIds, int $before, int $limit): array
+    {
+        $definitionIds = $definitionIds ?: [''];
+
+        return array_map('intval', $this->db->fetchFirstColumn(
+            'SELECT j.id FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id WHERE j.definition NOT IN ('.implode(', ', array_fill(0, \count($definitionIds), '?')).') AND r.state NOT IN '.self::ACTIVE_STATES.' AND r.modificationDate < ? ORDER BY j.id LIMIT '.max(1, $limit),
+            [...$definitionIds, $before],
         ));
     }
 
@@ -265,14 +460,29 @@ final class RunRepository
 
     public function delete(int $id): void
     {
-        $this->db->delete('generic_execution_engine_error_log', ['jobRunId' => $id]);
-        $this->db->delete(self::TABLE, ['id' => $id, 'executionContext' => JobStarter::EXECUTION_CONTEXT]);
+        $this->deleteMany([$id]);
+    }
+
+    /**
+     * Deletes the runs (of the Job Runner) with their errors and index rows,
+     * a few hundred per statement.
+     *
+     * @param list<int> $ids
+     */
+    public function deleteMany(array $ids): void
+    {
+        foreach (array_chunk($ids, self::DELETE_CHUNK) as $chunk) {
+            $in = implode(', ', array_fill(0, \count($chunk), '?'));
+            $this->db->executeStatement('DELETE FROM generic_execution_engine_error_log WHERE jobRunId IN ('.$in.')', $chunk);
+            $this->db->executeStatement('DELETE FROM '.self::INDEX_TABLE.' WHERE id IN ('.$in.')', $chunk);
+            $this->db->executeStatement('DELETE FROM '.self::TABLE.' WHERE id IN ('.$in.') AND executionContext = ?', [...$chunk, JobStarter::EXECUTION_CONTEXT]);
+        }
     }
 
     /** @return array<string, mixed>|null */
     public function get(int $id): ?array
     {
-        $row = $this->db->fetchAssociative('SELECT '.self::COLUMNS.' FROM '.self::TABLE.' WHERE id = ? AND executionContext = ?', [$id, JobStarter::EXECUTION_CONTEXT]);
+        $row = $this->db->fetchAssociative('SELECT '.self::COLUMNS.' FROM '.self::TABLE.' r WHERE r.id = ? AND r.executionContext = ?', [$id, JobStarter::EXECUTION_CONTEXT]);
 
         return false === $row ? null : $this->toArray($row, $this->errors([$id])[$id] ?? null);
     }
@@ -313,7 +523,9 @@ final class RunRepository
             'id' => (int) $row['id'],
             'name' => (string) ($context['name'] ?? ''),
             'definition' => $context['definition'] ?? null,
+            // the command line - with fixed arguments, only for who defines jobs (controller)
             'command' => trim(($context['command'] ?? '').' '.implode(' ', $context['arguments'] ?? [])),
+            'commandName' => (string) ($context['command'] ?? ''),
             'state' => $row['state'],
             'error' => $error,
             'exitCode' => $context['exitCode'] ?? null,

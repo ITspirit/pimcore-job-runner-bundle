@@ -133,12 +133,17 @@ final class JobRunnerControllerTest extends KernelTestCase
         self::assertContains($open, $visible);
         self::assertNotContains($limited, $visible);
         $ownRun = $this->json($outsider->start(new Request(), $open))['run'];
+        // the command line with the fixed arguments only for who defines jobs (ADR-0019)
+        self::assertSame('job-runner:demo', $this->json($outsider->run(new Request(), $ownRun))['command']);
+        self::assertSame('job-runner:demo --seconds=0', $this->json($definer->run(new Request(), $ownRun))['command']);
+        self::assertSame(['job-runner:demo'], array_values(array_unique(array_column($this->json($outsider->runs(new Request()))['runs'], 'command'))));
         $runs = array_column($this->json($outsider->runs(new Request()))['runs'], 'id');
         self::assertContains($ownRun, $runs);
         self::assertNotContains($limitedRun, $runs);
         // pages: limit/offset, total of all visible runs
         $page = $this->json($outsider->runs(new Request(['limit' => 1, 'offset' => 0])));
         self::assertSame(\count($runs), $page['total']);
+        self::assertNull($this->json($outsider->runs(new Request(['limit' => 1, 'count' => '0'])))['total']);
         self::assertSame([$runs[0]], array_column($page['runs'], 'id'));
         self::assertCount(\count($runs) - 1, $this->json($outsider->runs(new Request(['limit' => 100, 'offset' => 1])))['runs']);
         foreach ([fn () => $outsider->start(new Request(), $limited), fn () => $outsider->rerun($limitedRun)] as $call) {
@@ -228,6 +233,56 @@ final class JobRunnerControllerTest extends KernelTestCase
         @unlink($file);
     }
 
+    public function testUploadsBelongToTheUserAndToAJobWithAFileField(): void
+    {
+        $definer = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE]);
+        $withFile = $this->json($definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo-parameters', 'maxParallel' => 0, 'parameters' => ['mode' => ['value' => 'full']]])))['id'];
+        $withoutFile = $this->json($definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0])))['id'];
+        $uploader = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2');
+        $upload = function (JobRunnerController $controller, ?string $definition): JsonResponse {
+            $file = (string) tempnam(sys_get_temp_dir(), 'job-runner-upload');
+            file_put_contents($file, 'x');
+            $request = new Request(null === $definition ? [] : ['definition' => $definition]);
+            $request->files->set('file', new UploadedFile($file, 'list.csv', null, null, true));
+
+            return $controller->upload($request);
+        };
+
+        foreach ([[null, AccessDeniedHttpException::class], [$withoutFile, BadRequestHttpException::class]] as [$definition, $exception]) {
+            try {
+                $upload($uploader, $definition);
+                self::fail('Upload accepted');
+            } catch (AccessDeniedHttpException|BadRequestHttpException $e) {
+                self::assertInstanceOf($exception, $e);
+            }
+        }
+        $token = $this->json($upload($uploader, $withFile))['token'];
+
+        self::assertIsInt($this->json($uploader->start($this->request(['values' => ['file' => $token]]), $withFile))['run']);
+        $other = $definer->start($this->request(['values' => ['file' => $token]]), $withFile); // someone else's upload
+        self::assertSame(400, $other->getStatusCode());
+        self::assertSame('job-runner.error.parameter-invalid', $this->json($other)['message']);
+    }
+
+    public function testTheOverviewCountsRunningQueuedAndFailedRuns(): void
+    {
+        $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE]);
+        $id = $this->json($controller->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0])))['id'];
+        $before = $this->json($controller->overview());
+        $runs = [];
+        foreach (['running', 'failed', 'not_started'] as $state) {
+            $runs[$state] = $this->json($controller->start(new Request(), $id))['run'];
+            Db::get()->executeStatement('UPDATE generic_execution_engine_job_run SET state = ? WHERE id = ?', [$state, $runs[$state]]);
+        }
+
+        $overview = $this->json($controller->overview());
+        self::assertSame($before['running'] + 1, $overview['running']);
+        self::assertSame($before['queued'] + 1, $overview['queued']);
+        self::assertSame($before['errors'] + 1, $overview['errors']);
+        self::assertSame($runs['failed'], $overview['recentErrors'][0]['id']);
+        self::assertContains($runs['not_started'], array_column($overview['active'], 'id'));
+    }
+
     public function testAdminsDeleteEndedRunsByStateJobAndAge(): void
     {
         try {
@@ -251,8 +306,8 @@ final class JobRunnerControllerTest extends KernelTestCase
         $db->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'finished' WHERE id = ?", [$runs[1]]);
         $db->executeStatement("UPDATE generic_execution_engine_job_run SET state = 'failed' WHERE id = ?", [$runs[2]]);
 
-        self::assertSame(['deleted' => 1], $this->json($controller->deleteRuns($this->request(['states' => ['finished'], 'definition' => $id, 'days' => 3]))));
-        self::assertSame(['deleted' => 1], $this->json($controller->deleteRuns($this->request(['states' => ['finished', 'cancelled'], 'definition' => $id]))));
+        self::assertSame(['deleted' => 1, 'more' => false], $this->json($controller->deleteRuns($this->request(['states' => ['finished'], 'definition' => $id, 'days' => 3]))));
+        self::assertSame(['deleted' => 1, 'more' => false], $this->json($controller->deleteRuns($this->request(['states' => ['finished', 'cancelled'], 'definition' => $id]))));
         $repository = new RunRepository($db);
         self::assertNull($repository->get($runs[1]));
         self::assertNotNull($repository->get($runs[2]));

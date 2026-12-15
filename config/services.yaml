@@ -16,6 +16,7 @@ services:
         tags: ['controller.service_arguments']
         arguments:
             $sidebarIcons: '%job_runner.sidebar_icons%'
+            $emailDomains: '%job_runner.email_domains%'
 
     Itspirit\JobRunnerBundle\Command\StartCommand: ~
 
@@ -59,6 +60,7 @@ services:
         public: true
         arguments:
             $logDir: '%kernel.logs_dir%'
+            $maxBytes: '%job_runner.max_log_bytes%'
 
     Itspirit\JobRunnerBundle\Run\RunRepository:
         public: true
@@ -73,6 +75,8 @@ services:
 
     Itspirit\JobRunnerBundle\EventSubscriber\WorkerSubscriber:
         public: true
+
+    Itspirit\JobRunnerBundle\EventSubscriber\RequestGuardSubscriber: ~
 
     Itspirit\JobRunnerBundle\Webpack\WebpackEntryPointProvider:
         tags:
