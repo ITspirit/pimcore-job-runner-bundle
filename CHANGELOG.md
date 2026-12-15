@@ -11,7 +11,7 @@ See [docs/adr](docs/adr/README.md) for the decisions behind it.
 
 ### Security
 
-Hardening before the first release (ADR-0019):
+Hardening before the first release (ADR-0019, ADR-0020):
 
 - Run commands with their arguments only for definers; CSRF header required for changing requests.
 - Follow-up jobs check the starter's permission; chains limited to 100 runs.
@@ -19,6 +19,8 @@ Hardening before the first release (ADR-0019):
 - Webhook URLs logged without credentials, answers only with `log_response`.
 - Uploads belong to their uploader and to jobs with a file field, 50 per user and day.
 - Limits for log size, selections, input objects and bulk deletion; optional `email_domains`.
+- `SECURITY.md`, Dependabot, `composer audit`/`npm audit` in CI, actions pinned to commits,
+  releases with SBOMs and build provenance.
 
 ### Performance
 

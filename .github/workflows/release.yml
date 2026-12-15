@@ -1,0 +1,58 @@
+name: Release
+
+# A signed tag v* publishes a GitHub release with the Studio plugin archive, SBOMs (CycloneDX) of the
+# Composer and npm dependencies and build provenance attestations (ADR-0020).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: assets/studio/package-lock.json
+      - name: Studio plugin
+        working-directory: assets/studio
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+          npm run build
+      - name: Committed plugin archive (build-dist) matches the sources
+        run: test -z "$(git status --porcelain -- build-dist)" || { git status -- build-dist; exit 1; }
+      - name: SBOM of the plugin's npm dependencies
+        working-directory: assets/studio
+        run: npm sbom --omit=dev --sbom-format=cyclonedx > "$GITHUB_WORKSPACE/job-runner-studio-plugin.cdx.json"
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          extensions: bcmath, exif, gd, intl, pdo_mysql, sodium, zip
+          coverage: none
+          tools: composer:v2
+      - name: SBOM of the Composer dependencies
+        run: |
+          composer global config --no-plugins allow-plugins.cyclonedx/cyclonedx-php-composer true
+          composer global require --no-interaction cyclonedx/cyclonedx-php-composer
+          composer update --no-install --no-interaction --no-scripts --no-plugins
+          composer CycloneDX:make-sbom --omit=dev --output-format=JSON --output-file=job-runner-bundle.cdx.json
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            build-dist/*.zip
+            job-runner-bundle.cdx.json
+            job-runner-studio-plugin.cdx.json
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes build-dist/*.zip job-runner-bundle.cdx.json job-runner-studio-plugin.cdx.json

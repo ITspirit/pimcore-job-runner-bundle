@@ -1,0 +1,21 @@
+# Dependency updates (ADR-0020): Composer (bundle), npm (Studio plugin - bundled into build-dist),
+# GitHub Actions (pinned to commit SHAs). After an npm update, rebuild the plugin and commit build-dist.
+version: 2
+updates:
+  - package-ecosystem: composer
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /assets/studio
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      build-tools:
+        dependency-type: development
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

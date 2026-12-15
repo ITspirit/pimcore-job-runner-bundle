@@ -349,6 +349,8 @@ final class TranslateProducts implements JobInterface
 - With `email_domains`, e-mail loggers cannot send run logs outside the organisation.
 - Personal data: runs store the starter's user id and the values entered; logs and result files
   may contain whatever the command writes. Clean-up (`keep_days`, the job's clean-up) deletes them.
+- Vulnerabilities: see [SECURITY.md](SECURITY.md) (reporting, supported versions). Releases carry
+  SBOMs (CycloneDX) and build provenance attestations.
 - The end of a run is published to the starter's own Studio Mercure topic only (run id, job id,
   state, owner - no output or values).
 
