@@ -38,7 +38,20 @@ final class FollowUpStarter
     ) {
     }
 
-    /** @param array<string, mixed> $run RunRepository::get() */
+    /**
+     * Starts the follow-up jobs of the ended run.
+     *
+     * What is decided - the job does not exist, is paused, the starter may
+     * not start it, its input is refused, the chain is at its limit - is
+     * written to the run's log and done with. What went wrong unexpectedly
+     * (database, lock store, transport) is thrown after the other follow-up
+     * jobs were tried: the caller leaves the report open and it is tried
+     * again; jobs that were started are not started twice (ADR-0026).
+     *
+     * @param array<string, mixed> $run RunRepository::get()
+     *
+     * @throws \RuntimeException a follow-up job could not be started for a reason that may pass
+     */
     public function start(array $run): void
     {
         $followUps = $this->definitions->get((string) $run['definition'])?->followUps((string) $run['state']) ?? [];
@@ -53,6 +66,7 @@ final class FollowUpStarter
         }
         $chain = (int) ($context['chain'] ?? $run['id']);
         $owner = $run['ownerId'] > 0 ? User::getById((int) $run['ownerId']) : null;
+        $failed = [];
         foreach ($followUps as $followUp) {
             $definition = $this->definitions->get($followUp['job']);
             if (null === $definition) {
@@ -61,15 +75,27 @@ final class FollowUpStarter
             }
             // Counting and starting under one lock per chain: runs of a chain ending at the same time on several
             // workers must not pass the limit together, and a report taken up again must not start a job twice (ADR-0023).
-            $lock = $this->locks?->createLock('job-runner-chain-'.$chain, 60);
-            $lock?->acquire(true);
+            $lock = null;
             try {
+                $lock = $this->locks?->createLock('job-runner-chain-'.$chain, 60);
+                $lock?->acquire(true);
                 if (!$this->startOne($run, $followUp, $definition, $chain, $owner)) {
-                    return;
+                    break;
                 }
+            } catch (\Throwable $e) {
+                // the others are still tried; the report of the run stays open because of this one
+                $failed[] = \sprintf('"%s": %s', $definition->name, $e->getMessage());
+                $this->log->append($run['id'], \sprintf('Follow-up job "%s" could not be started, it is tried again: %s', $definition->name, $e->getMessage()), true);
             } finally {
-                $lock?->release();
+                try {
+                    $lock?->release();
+                } catch (\Throwable) {
+                    // expires on its own
+                }
             }
+        }
+        if ([] !== $failed) {
+            throw new \RuntimeException('Follow-up jobs not started: '.implode('; ', $failed));
         }
     }
 
@@ -78,6 +104,8 @@ final class FollowUpStarter
      * @param array{job: string, when: string, passValues: bool} $followUp
      *
      * @return bool false: the chain is at its limit, nothing more is started
+     *
+     * @throws \Throwable what is no decision about the job (InvalidInput) but a failure
      */
     private function startOne(array $run, array $followUp, JobDefinition $definition, int $chain, ?User $owner): bool
     {
@@ -103,9 +131,8 @@ final class FollowUpStarter
             // a paused (inactive) follow-up job is intended, not an error of this run
             $inactive = 'job-runner.error.inactive' === $e->getMessage();
             $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->text($this->translator)), !$inactive);
-        } catch (\Throwable $e) {
-            $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->getMessage()), true);
         }
+        // anything else is not caught here: start() notes it and the report is tried again
 
         return true;
     }
