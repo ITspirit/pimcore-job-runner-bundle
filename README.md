@@ -432,6 +432,7 @@ and 11.4) and locally with Docker:
 export PIMCORE_ENCRYPTION_SECRET=... PIMCORE_INSTANCE_IDENTIFIER=... PIMCORE_PRODUCT_KEY=...
 tests/ci/run-local.sh mariadb:11.4               # code style, phpstan, all tests
 tests/ci/run-local.sh mysql:8.4 --filter JobRunTest
+PIMCORE_MINOR=2026.4 tests/ci/run-local.sh mysql:8.4   # a certain minor version of Pimcore and Studio
 ```
 
 Without a product key only code style, phpstan and the unit tests can run - the CI skips the
@@ -442,6 +443,11 @@ fixed path, because only then the archive is the same everywhere. Commit what it
 `build-dist/` and `docs/security/studio-runtime-packages.json`; the CI rebuilds both and compares
 them byte for byte (`tools/build-plugin.sh --verify`, ADR-0024). `npm run build` in `assets/studio`
 is fine while developing, but its archive will not pass that check.
+
+The CI tests the PHP side with every supported Pimcore minor version. The plugin is built once,
+against the oldest supported Studio (`@pimcore/studio-ui-bundle` in `assets/studio/package.json`),
+and no test opens it in a browser: **before a release, open the Job Runner in the Studio of each
+supported minor version** (overview, starting a job with parameters, a run's log).
 
 ## License
 

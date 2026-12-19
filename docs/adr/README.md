@@ -32,3 +32,4 @@ rewritten - a new one supersedes it.
 | [0024](0024-verified-releases-signed-tags-sboms-vex.md) | Verified releases - reproducible plugin archive, signed tags, three SBOMs, VEX | Accepted | 2026-12-19 |
 | [0025](0025-strict-access-schema-upload-names-starter-check.md) | A strict schema for access lists; bounded upload names; `starterMay()` denies what it cannot decide | Accepted | 2026-12-19 |
 | [0026](0026-report-guarantees-as-they-are.md) | The report of a run's end - guarantees as they are, retries for failed parts, no limit by start time | Accepted | 2026-12-19 |
+| [0027](0027-release-pipeline-least-privilege-and-checked-inputs.md) | Release pipeline with separated permissions; checks that cannot pass on missing input; key rotation and old releases | Accepted | 2026-12-19 |

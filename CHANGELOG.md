@@ -31,6 +31,9 @@ Hardening before the first release (ADR-0019, ADR-0020):
 - `SECURITY.md`, Dependabot, `composer audit`/`npm audit` in CI, actions pinned to commits.
 - Releases (ADR-0024): signed tags verified against `allowed_signers`, plugin archive rebuilt and
   compared byte for byte, three SBOMs, VEX document, build provenance. Support until 31 Dec 2029.
+- Release pipeline in five jobs with separated permissions; the vulnerability check fails on a
+  failed audit; retired signing keys and old releases; VEX per version; CI for Pimcore 2026.3 and
+  2026.4 (ADR-0027).
 
 ### Performance
 

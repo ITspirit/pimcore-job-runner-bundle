@@ -7,6 +7,8 @@
 #   DB_SERVER_VERSION  e.g. 8.4.0 or mariadb-10.11.0
 #   PIMCORE_OPENSEARCH_DSN  e.g. opensearch://opensearch:9200?ssl=false
 #   PIMCORE_VERSION    skeleton constraint, default ^2026.3
+#   PIMCORE_MINOR      e.g. 2026.4: Pimcore and Studio of that minor version (default: the newest
+#                      the bundle allows)
 #   PIMCORE_ENCRYPTION_SECRET, PIMCORE_INSTANCE_IDENTIFIER, PIMCORE_PRODUCT_KEY
 #                      a registered Pimcore product (https://license.pimcore.com/register) -
 #                      without them only composer runs (lint, phpstan, unit tests)
@@ -28,11 +30,16 @@ cd "$APP_DIR"
 step "Composer"
 composer require --no-interaction --no-scripts -W 'itspirit/pimcore-job-runner-bundle:*@dev' symfony/doctrine-messenger
 composer require --dev --no-interaction --no-scripts phpstan/phpstan friendsofphp/php-cs-fixer
+if [ -n "${PIMCORE_MINOR:-}" ]; then
+  step "Pimcore and Studio $PIMCORE_MINOR"
+  composer require --no-interaction --no-scripts -W "pimcore/pimcore:~${PIMCORE_MINOR}.0" "pimcore/studio-backend-bundle:~${PIMCORE_MINOR}.0" "pimcore/studio-ui-bundle:~${PIMCORE_MINOR}.0"
+fi
 # The search client of the same minor version as Pimcore: the generic data index of 2026.3 allows the
 # client 2026.4, whose OpenSearch library reports a missing alias as existing - the install then fails
 # creating the search index ("alias [...] missing").
-PIMCORE_MINOR="$(composer show pimcore/pimcore --format=json | php -r 'preg_match("/^v?(\d+\.\d+)\./", json_decode(stream_get_contents(STDIN), true)["versions"][0], $m); echo $m[1];')"
-composer require --no-interaction --no-scripts -W "pimcore/opensearch-client:~${PIMCORE_MINOR}.0"
+INSTALLED_MINOR="$(composer show pimcore/pimcore --format=json | php -r 'preg_match("/^v?(\d+\.\d+)\./", json_decode(stream_get_contents(STDIN), true)["versions"][0], $m); echo $m[1];')"
+composer require --no-interaction --no-scripts -W "pimcore/opensearch-client:~${INSTALLED_MINOR}.0"
+step "Installed: Pimcore $(composer show pimcore/pimcore --format=json | php -r 'echo json_decode(stream_get_contents(STDIN), true)["versions"][0];'), Studio UI $(composer show pimcore/studio-ui-bundle --format=json | php -r 'echo json_decode(stream_get_contents(STDIN), true)["versions"][0];')"
 
 step "Configuration"
 grep -q JobRunnerBundle config/bundles.php \

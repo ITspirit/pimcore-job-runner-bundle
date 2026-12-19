@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted - supersedes the parts "Releases", "CI supply chain" (archive check) and "Support period" of [ADR-0020](0020-vulnerability-handling-and-supply-chain.md) |
+| **Status** | Accepted, extended by [ADR-0027](0027-release-pipeline-least-privilege-and-checked-inputs.md) - supersedes the parts "Releases", "CI supply chain" (archive check) and "Support period" of [ADR-0020](0020-vulnerability-handling-and-supply-chain.md) |
 | **Date** | 2026-12-19 |
 | **Decided by** | Michael Frank (SP Consult GmbH) |
 
