@@ -44,8 +44,8 @@ contain it; what Composer delivers is then exactly what was verified and atteste
 
 **Signed tags, verified.** `tools/verify-release-tag.sh` accepts a tag only if it is an annotated
 tag `v<version>` whose SSH signature is valid for a signer in
-`.github/release-signers/allowed_signers` (namespace `git`), whose key is not in
-`.github/release-signers/revoked_keys`, whose commit is on the default branch and whose version is
+`.github/security/allowed_signers` (namespace `git`), whose key is not in
+`.github/security/revoked_keys`, whose commit is on the default branch and whose version is
 the plugin's. It calls `ssh-keygen` itself; no git configuration takes part.
 - **Trust base:** the release workflow takes the script and both key files from the **default
   branch**, never from the tag it checks. The default branch is protected (pull request, review,
@@ -115,6 +115,6 @@ thing verified is what makes the second one meaningful.
 ## References
 
 `tools/build-plugin.sh`, `tools/verify-release-tag.sh`, `tools/studio-sbom.mjs`,
-`tools/check-vulnerabilities.mjs`, `.github/release-signers/`, `.github/workflows/ci.yml`,
+`tools/check-vulnerabilities.mjs`, `.github/security/`, `.github/workflows/ci.yml`,
 `.github/workflows/release.yml`, `docs/security/`, `assets/studio/rsbuild.config.ts`
 (`pluginRuntimePackages`), `SECURITY.md`, `THIRD_PARTY_LICENSES.md`.

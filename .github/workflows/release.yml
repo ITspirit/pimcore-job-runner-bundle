@@ -44,7 +44,7 @@ jobs:
           # checkout leaves a lightweight copy of the tag: fetch the tag object itself (with its signature)
           git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME" "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
           ../trust/tools/verify-release-tag.sh "$GITHUB_REF_NAME" \
-            ../trust/.github/release-signers/allowed_signers ../trust/.github/release-signers/revoked_keys "origin/$DEFAULT_BRANCH"
+            ../trust/.github/security/allowed_signers ../trust/.github/security/revoked_keys "origin/$DEFAULT_BRANCH"
 
   ci:
     needs: verify

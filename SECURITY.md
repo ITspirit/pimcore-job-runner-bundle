@@ -40,8 +40,8 @@ the bundle from that tag; the GitHub release adds the evidence.
 **What the release pipeline verifies** (`.github/workflows/release.yml`) before it publishes:
 
 1. The tag is annotated and carries an SSH signature that is valid for a signer in
-   [`.github/release-signers/allowed_signers`](.github/release-signers/allowed_signers) whose key is
-   not in [`revoked_keys`](.github/release-signers/revoked_keys); its commit is on the default
+   [`.github/security/allowed_signers`](.github/security/allowed_signers) whose key is
+   not in [`revoked_keys`](.github/security/revoked_keys); its commit is on the default
    branch; its version is the plugin's. The script and both files are read from the default
    branch, not from the tag.
 2. The whole CI passes for the tagged commit.
@@ -63,7 +63,7 @@ the bundle from that tag; the GitHub release adds the evidence.
 ```bash
 # the tag's signature, with the signers of the default branch
 git clone https://github.com/itspirit/pimcore-job-runner-bundle && cd pimcore-job-runner-bundle
-tools/verify-release-tag.sh v1.0.0 .github/release-signers/allowed_signers .github/release-signers/revoked_keys
+tools/verify-release-tag.sh v1.0.0 .github/security/allowed_signers .github/security/revoked_keys
 
 # the attestation of a release file
 gh attestation verify build-<id>.zip --repo itspirit/pimcore-job-runner-bundle
