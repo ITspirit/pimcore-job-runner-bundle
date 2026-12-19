@@ -14,6 +14,8 @@ See [docs/adr](docs/adr/README.md) for the decisions behind it.
 Hardening before the first release (ADR-0019, ADR-0020):
 
 - Run commands with their arguments only for definers; CSRF header required for changing requests.
+- Access lists naming users or roles that do not exist never open a job to everyone: configured
+  jobs stay limited, imports are refused (ADR-0021).
 - Follow-up jobs check the starter's permission; chains limited to 100 runs.
 - `allowed_commands` without aliases, `job-runner:start` never allowed.
 - Webhook URLs logged without credentials, answers only with `log_response`.

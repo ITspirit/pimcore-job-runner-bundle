@@ -59,6 +59,8 @@ export interface Definition {
   timeout: number
   loggers: Logger[]
   access: Access
+  /** Names of the access lists (configured jobs) that are no user or role on this system. */
+  accessUnresolved?: { view: string[], execute: string[] }
   readOnly: boolean
   context: Context
   next: FollowUp[]

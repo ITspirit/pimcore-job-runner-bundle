@@ -148,6 +148,7 @@ export const DefinitionModal: React.FC<{ definition: Definition, onClose: (saved
   const followUp = (index: number, change?: Partial<FollowUp>): void => {
     setValue({ ...value, next: change === undefined ? value.next.filter((_, i) => i !== index) : value.next.map((next, i) => i === index ? { ...next, ...change } : next) })
   }
+  const unresolvedAccess = [...(value.accessUnresolved?.view ?? []), ...(value.accessUnresolved?.execute ?? [])]
   const access = (change: Partial<Access>): void => { setValue({ ...value, access: { ...value.access, ...change } }) }
   const principals = recipients.map((r) => ({ value: r.id, label: `${r.name}${r.type === 'role' ? ` (${t('job-runner.role')})` : ''}` }))
   const label = (key: string, hint?: string): React.ReactNode => (
@@ -423,6 +424,7 @@ export const DefinitionModal: React.FC<{ definition: Definition, onClose: (saved
       children: (
         <>
           <Section help="access" title="access" />
+          { unresolvedAccess.length > 0 && <Alert message={ t('job-runner.access-unresolved', { names: unresolvedAccess.join(', ') }) } showIcon style={ { marginBottom: 12 } } type="warning" /> }
           { label('access-execute', t('job-runner.hint.access-execute')) }
           <Select
             mode="multiple"

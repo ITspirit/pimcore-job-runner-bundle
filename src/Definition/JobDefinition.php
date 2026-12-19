@@ -31,6 +31,9 @@ use Pimcore\Model\User;
  *   console, application_logger, monolog (a channel)
  * - $access: users/roles (ids) who may see / start the job, empty = everyone
  *   with the permission (ADR-0006)
+ * - $accessUnresolved: names of the access lists of a configured definition
+ *   that are no user or role on this system - such a list stays a limit
+ *   (nobody is added by it) and never counts as "everyone" (ADR-0021)
  * - $context: start from the context menu of elements of these types
  *   (object/asset/document; objects of these classes, empty = all) - the
  *   element's id goes into the parameter (ADR-0007)
@@ -53,6 +56,7 @@ use Pimcore\Model\User;
  * @phpstan-type Schedule array{cron: string, enabled: bool, preset: string, input: int|null}
  * @phpstan-type Logger array{type: string, states: list<string>, level: string, stop: bool, stopStates: list<string>, starter?: bool, recipients?: list<int>, to?: list<string>, subject?: string, headline?: string, text?: string, channel?: string}
  * @phpstan-type Access array{view: list<int>, execute: list<int>}
+ * @phpstan-type UnresolvedAccess array{view: list<string>, execute: list<string>}
  * @phpstan-type Context array{types: list<string>, classes: list<string>, parameter: string}
  * @phpstan-type Selection array{enabled: bool, classes: list<string>}
  * @phpstan-type FollowUp array{job: string, when: string, passValues: bool}
@@ -70,6 +74,7 @@ final readonly class JobDefinition
      * @param list<FollowUp>          $next     jobs started when a run of this one ends (ADR-0009)
      * @param Selection               $selection
      * @param Cleanup                 $cleanup
+     * @param UnresolvedAccess        $accessUnresolved
      */
     public function __construct(
         public string $id,
@@ -93,6 +98,7 @@ final readonly class JobDefinition
         public array $selection = self::NO_SELECTION,
         public bool $active = true,
         public array $cleanup = self::DEFAULT_CLEANUP,
+        public array $accessUnresolved = self::NO_ACCESS_LIMIT,
     ) {
     }
 
@@ -190,13 +196,15 @@ final readonly class JobDefinition
                 'days' => max(0, (int) ($data['cleanup']['days'] ?? 0)),
                 'keep' => max(0, (int) ($data['cleanup']['keep'] ?? 0)),
             ] : self::DEFAULT_CLEANUP,
+            ['view' => self::names($data['accessUnresolved']['view'] ?? []), 'execute' => self::names($data['accessUnresolved']['execute'] ?? [])],
         );
     }
 
     /**
      * Whether the user sees the job and its runs: definers and job runner admins always,
      * otherwise everyone with job_runner_view if no one is listed, else those
-     * listed to see or to start it.
+     * listed to see or to start it. A list with names that could not be
+     * resolved is not "no one listed": it admits only who else is on it.
      */
     public function canView(User $user): bool
     {
@@ -205,7 +213,7 @@ final readonly class JobDefinition
         }
 
         return $user->isAllowed(Installer::VIEW)
-            && (([] === $this->access['view'] && [] === $this->access['execute']) || self::lists($user, [...$this->access['view'], ...$this->access['execute']]));
+            && ((!$this->limits('view') && !$this->limits('execute')) || self::lists($user, [...$this->access['view'], ...$this->access['execute']]));
     }
 
     /** Whether the user may start the job: active, job_runner_execute (with job_runner_view - the runs need it), and listed if anyone is listed to start it. */
@@ -218,7 +226,19 @@ final readonly class JobDefinition
             return true;
         }
 
-        return [] === $this->access['execute'] ? $this->canView($user) : self::lists($user, $this->access['execute']);
+        return $this->limits('execute') ? self::lists($user, $this->access['execute']) : $this->canView($user);
+    }
+
+    /** Whether the access list limits who may see / start the job - also if none of its entries exists on this system. */
+    private function limits(string $list): bool
+    {
+        return [] !== $this->access[$list] || [] !== $this->accessUnresolved[$list];
+    }
+
+    /** Whether an access list names users or roles that do not exist on this system. */
+    public function hasUnresolvedAccess(): bool
+    {
+        return [] !== $this->accessUnresolved['view'] || [] !== $this->accessUnresolved['execute'];
     }
 
     /** Whether the job is offered in the context menu of the element. */
@@ -353,6 +373,7 @@ final readonly class JobDefinition
             'selection' => $this->selection,
             'active' => $this->active,
             'cleanup' => $this->cleanup,
+            'accessUnresolved' => $this->accessUnresolved,
         ];
     }
 

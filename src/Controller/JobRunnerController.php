@@ -17,6 +17,7 @@ use Itspirit\JobRunnerBundle\Installer;
 use Itspirit\JobRunnerBundle\Run\RunFiles;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
+use Itspirit\JobRunnerBundle\Run\RunView;
 use Itspirit\JobRunnerBundle\Schedule\ScheduleTickHandler;
 use Pimcore\Bundle\GenericExecutionEngineBundle\Agent\JobExecutionAgentInterface;
 use Pimcore\Model\DataObject;
@@ -118,7 +119,7 @@ final class JobRunnerController extends AbstractController
             'definitions' => array_values(array_map(static fn (JobDefinition $definition) => [
                 ...$definition->toArray(),
                 // only who defines jobs sees fixed arguments and values, presets, loggers (e-mail addresses) and access lists (the start form gets what it needs from /form)
-                ...(self::defines($user) ? [] : ['arguments' => '', 'parameters' => [], 'presets' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT]),
+                ...(self::defines($user) ? [] : ['arguments' => '', 'parameters' => [], 'presets' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT, 'accessUnresolved' => JobDefinition::NO_ACCESS_LIMIT]),
                 'nextRun' => ScheduleTickHandler::nextRun($definition),
                 'canExecute' => $definition->canExecute($user),
             ], $visible)),
@@ -187,7 +188,7 @@ final class JobRunnerController extends AbstractController
         $existing = null === $id ? null : $this->editable($id);
         $data = $request->toArray();
         $data['presets'] = $existing->presets ?? []; // presets have their own endpoints
-        unset($data['readOnly']);
+        unset($data['readOnly'], $data['accessUnresolved']);
         $definition = JobDefinition::fromArray($id ?? JobDefinitionRepository::newId(), $data);
         $this->validate($definition);
         $this->definitions->save($definition);
@@ -222,25 +223,34 @@ final class JobRunnerController extends AbstractController
     {
         $this->user(Installer::DEFINE);
         $data = $request->toArray();
-        $imported = [];
+        // Everything is checked before anything is saved (ADR-0021).
+        $definitions = [];
         $unknown = [];
+        $accessUnknown = [];
         foreach (array_is_list($data) ? $data : [$data] as $entry) {
             if (!\is_array($entry)) {
                 throw new BadRequestHttpException('job-runner.error.import-invalid');
             }
-            [$entry, $missing] = DefinitionTransfer::import($entry);
+            [$entry, $missing, $missingAccess] = DefinitionTransfer::import($entry);
             $id = preg_replace('/[^A-Za-z0-9_.-]/', '', (string) ($entry['id'] ?? '')) ?: JobDefinitionRepository::newId();
             if ($this->definitions->get($id)?->readOnly) {
                 throw new ConflictHttpException('job-runner.error.read-only');
             }
             $definition = JobDefinition::fromArray($id, $entry);
             $this->validate($definition, forImport: true);
-            $this->definitions->save($definition);
-            $imported[] = $definition->name;
+            $definitions[] = $definition;
             $unknown = [...$unknown, ...$missing];
+            $accessUnknown = [...$accessUnknown, ...$missingAccess];
+        }
+        // An access list that lost entries would open the job to everyone: such an import is refused.
+        if ([] !== $accessUnknown) {
+            return new JsonResponse(['message' => 'job-runner.error.import-access-unknown', 'params' => ['names' => implode(', ', array_unique($accessUnknown))]], 400);
+        }
+        foreach ($definitions as $definition) {
+            $this->definitions->save($definition);
         }
 
-        return new JsonResponse(['imported' => $imported, 'unknown' => array_values(array_unique($unknown))]);
+        return new JsonResponse(['imported' => array_map(static fn (JobDefinition $definition) => $definition->name, $definitions), 'unknown' => array_values(array_unique($unknown))]);
     }
 
     /** Rules of a saved definition - errors as translation keys. */
@@ -538,7 +548,9 @@ final class JobRunnerController extends AbstractController
      */
     private function forUser(array $runs, User $user): array
     {
-        return self::defines($user) ? $runs : array_map(static fn (array $run) => ['command' => $run['commandName'], ...$run], $runs);
+        $defines = self::defines($user);
+
+        return array_map(static fn (array $run) => RunView::of($run, $defines), $runs);
     }
 
     private static function defines(User $user): bool

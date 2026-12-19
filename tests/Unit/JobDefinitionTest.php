@@ -53,7 +53,7 @@ final class JobDefinitionTest extends TestCase
     {
         $definition = JobDefinition::fromArray('abc', ['name' => ' Import ', 'command' => ' app:import ', 'arguments' => ' --all ', 'unknown' => 1]);
 
-        self::assertSame(['id' => 'abc', 'name' => 'Import', 'command' => 'app:import', 'arguments' => '--all', 'description' => '', 'parameters' => [], 'presets' => [], 'inputClass' => '', 'schedule' => JobDefinition::NO_SCHEDULE, 'maxParallel' => 1, 'timeout' => 0, 'loggers' => JobDefinition::DEFAULT_LOGGERS, 'access' => JobDefinition::NO_ACCESS_LIMIT, 'readOnly' => false, 'context' => JobDefinition::NO_CONTEXT, 'next' => [], 'group' => '', 'shortcut' => false, 'selection' => JobDefinition::NO_SELECTION, 'active' => true, 'cleanup' => JobDefinition::DEFAULT_CLEANUP], $definition->toArray());
+        self::assertSame(['id' => 'abc', 'name' => 'Import', 'command' => 'app:import', 'arguments' => '--all', 'description' => '', 'parameters' => [], 'presets' => [], 'inputClass' => '', 'schedule' => JobDefinition::NO_SCHEDULE, 'maxParallel' => 1, 'timeout' => 0, 'loggers' => JobDefinition::DEFAULT_LOGGERS, 'access' => JobDefinition::NO_ACCESS_LIMIT, 'readOnly' => false, 'context' => JobDefinition::NO_CONTEXT, 'next' => [], 'group' => '', 'shortcut' => false, 'selection' => JobDefinition::NO_SELECTION, 'active' => true, 'cleanup' => JobDefinition::DEFAULT_CLEANUP, 'accessUnresolved' => JobDefinition::NO_ACCESS_LIMIT], $definition->toArray());
     }
 
     public function testScheduleLimitsAndNotificationAreNormalized(): void

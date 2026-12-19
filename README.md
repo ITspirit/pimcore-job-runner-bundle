@@ -134,7 +134,11 @@ class's `#[JobParameter]` attributes, constructor arguments of the same name - a
 run ends when the message is dispatched, its handler runs on its own transport.
 
 Jobs move between systems by **Export** (JSON, users/roles by name, input object by path) and
-**Import** (same id = replaced; names not found on the target system are left out and listed).
+**Import** (same id = replaced; recipients of loggers not found on the target system are left out
+and listed). An import whose **access lists** name users or roles that do not exist is refused -
+without them the job would be open to everyone. In `definitions` of the configuration such names
+keep limiting the job (only the entries that exist are admitted, with none only definers and
+admins; the log and the editor say what is missing) until they exist.
 
 `job-runner:demo` (`--seconds=5`, `--warn`, `--fail`) is a demo command for trying it out.
 

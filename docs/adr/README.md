@@ -26,3 +26,4 @@ rewritten - a new one supersedes it.
 | [0018](0018-own-repository-tests-and-ci.md) | Own repository, tests in the bundle, CI matrix | Accepted | 2026-12-11 |
 | [0019](0019-audit-security-performance-robustness.md) | Audit fixes - security, performance, robustness | Accepted | 2026-12-15 |
 | [0020](0020-vulnerability-handling-and-supply-chain.md) | Vulnerability handling, supported versions and supply chain | Accepted | 2026-12-15 |
+| [0021](0021-access-lists-fail-closed-and-run-view.md) | Access lists fail closed, runs are returned through an explicit view | Accepted | 2026-12-19 |

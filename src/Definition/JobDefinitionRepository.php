@@ -6,6 +6,7 @@ namespace Itspirit\JobRunnerBundle\Definition;
 
 use Pimcore\Db;
 use Pimcore\Model\Tool\SettingsStore;
+use Psr\Log\LoggerInterface;
 
 /**
  * Job definitions in Pimcore's settings store (scope job_runner_definition,
@@ -23,7 +24,7 @@ final class JobDefinitionRepository
      * @param array<string, array<string, mixed>> $configured definitions of the configuration
      *                                                         (job_runner.definitions) by id - read-only
      */
-    public function __construct(private readonly array $configured = [])
+    public function __construct(private readonly array $configured = [], private readonly ?LoggerInterface $logger = null)
     {
     }
 
@@ -58,9 +59,24 @@ final class JobDefinitionRepository
         return self::stored($id, SettingsStore::get($id, self::SCOPE)?->getData());
     }
 
+    /** @var array<string, true> configured definitions whose unresolved access lists this process already reported */
+    private array $reported = [];
+
+    /**
+     * A definition of the configuration. Names of its access lists that are no
+     * user or role here (yet) stay with it: the list keeps limiting the job -
+     * to definers and admins if nothing of it is left - instead of opening it
+     * to everyone; schedules go on (ADR-0021).
+     */
     private function configuredDefinition(string $id): JobDefinition
     {
-        return JobDefinition::fromArray($id, ['readOnly' => true] + DefinitionTransfer::import($this->configured[$id])[0]);
+        [$data, , $accessUnknown] = DefinitionTransfer::import($this->configured[$id]);
+        if ([] !== $accessUnknown && !isset($this->reported[$id])) {
+            $this->reported[$id] = true;
+            $this->logger?->error('Job Runner: the access lists of the configured job "{id}" name users or roles that do not exist: {names}. Until they exist, the lists admit only the entries that do (none: only who defines jobs and job runner admins).', ['id' => $id, 'names' => implode(', ', $accessUnknown)]);
+        }
+
+        return JobDefinition::fromArray($id, ['readOnly' => true] + $data);
     }
 
     private static function stored(string $id, mixed $data): ?JobDefinition
@@ -73,7 +89,8 @@ final class JobDefinitionRepository
     public function save(JobDefinition $definition): void
     {
         $data = $definition->toArray();
-        unset($data['id'], $data['readOnly']);
+        // unresolved names exist for configured definitions only: an import with them is refused
+        unset($data['id'], $data['readOnly'], $data['accessUnresolved']);
         SettingsStore::set($definition->id, json_encode($data, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_UNICODE), SettingsStore::TYPE_STRING, self::SCOPE);
     }
 
