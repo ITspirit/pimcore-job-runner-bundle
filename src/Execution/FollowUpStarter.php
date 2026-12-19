@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle\Execution;
 
+use Itspirit\JobRunnerBundle\Definition\JobDefinition;
 use Itspirit\JobRunnerBundle\Definition\JobDefinitionRepository;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Model\User;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
@@ -32,6 +34,7 @@ final class FollowUpStarter
         private readonly RunRepository $runs,
         private readonly RunLog $log,
         private readonly TranslatorInterface $translator,
+        private readonly ?LockFactory $locks = null,
     ) {
     }
 
@@ -56,28 +59,55 @@ final class FollowUpStarter
                 $this->log->append($run['id'], \sprintf('Follow-up job "%s" does not exist.', $followUp['job']), true);
                 continue;
             }
-            if ($this->runs->chainCount($chain) >= self::MAX_CHAIN_RUNS) {
-                $this->log->append($run['id'], \sprintf('Follow-up jobs not started: the chain already started %d runs.', self::MAX_CHAIN_RUNS), true);
-
-                return;
-            }
-            // The starter of the run must be allowed to start the follow-up job (its access list); runs without a starter (schedules) start it as configured.
-            if ($run['ownerId'] > 0 && $definition->active && (null === $owner || !$owner->isActive() || !$definition->canExecute($owner))) {
-                $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s may not start it.', $definition->name, $owner?->getName() ?? 'the starter'), true);
-                continue;
-            }
+            // Counting and starting under one lock per chain: runs of a chain ending at the same time on several
+            // workers must not pass the limit together, and a report taken up again must not start a job twice (ADR-0023).
+            $lock = $this->locks?->createLock('job-runner-chain-'.$chain, 60);
+            $lock?->acquire(true);
             try {
-                $values = $followUp['passValues'] ? $this->values($run, $definition->command) : [];
-                $id = $this->starter->start($definition, $run['ownerId'] > 0 ? $run['ownerId'] : null, $values, previousRun: $run['id']);
-                $this->log->append($run['id'], \sprintf('Follow-up job "%s" started: run %d', $definition->name, $id));
-            } catch (InvalidInput $e) {
-                // a paused (inactive) follow-up job is intended, not an error of this run
-                $inactive = 'job-runner.error.inactive' === $e->getMessage();
-                $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->text($this->translator)), !$inactive);
-            } catch (\Throwable $e) {
-                $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->getMessage()), true);
+                if (!$this->startOne($run, $followUp, $definition, $chain, $owner)) {
+                    return;
+                }
+            } finally {
+                $lock?->release();
             }
         }
+    }
+
+    /**
+     * @param array<string, mixed>                           $run
+     * @param array{job: string, when: string, passValues: bool} $followUp
+     *
+     * @return bool false: the chain is at its limit, nothing more is started
+     */
+    private function startOne(array $run, array $followUp, JobDefinition $definition, int $chain, ?User $owner): bool
+    {
+        if ($this->runs->followUpStarted((int) $run['id'], $definition->id)) {
+            return true; // by an earlier attempt to report the run
+        }
+        if ($this->runs->chainCount($chain) >= self::MAX_CHAIN_RUNS) {
+            $this->log->append($run['id'], \sprintf('Follow-up jobs not started: the chain already started %d runs.', self::MAX_CHAIN_RUNS), true);
+
+            return false;
+        }
+        // The starter of the run must be allowed to start the follow-up job (its access list); runs without a starter (schedules) start it as configured.
+        if ($run['ownerId'] > 0 && $definition->active && (null === $owner || !$owner->isActive() || !$definition->canExecute($owner))) {
+            $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s may not start it.', $definition->name, $owner?->getName() ?? 'the starter'), true);
+
+            return true;
+        }
+        try {
+            $values = $followUp['passValues'] ? $this->values($run, $definition->command) : [];
+            $id = $this->starter->start($definition, $run['ownerId'] > 0 ? $run['ownerId'] : null, $values, previousRun: $run['id']);
+            $this->log->append($run['id'], \sprintf('Follow-up job "%s" started: run %d', $definition->name, $id));
+        } catch (InvalidInput $e) {
+            // a paused (inactive) follow-up job is intended, not an error of this run
+            $inactive = 'job-runner.error.inactive' === $e->getMessage();
+            $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->text($this->translator)), !$inactive);
+        } catch (\Throwable $e) {
+            $this->log->append($run['id'], \sprintf('Follow-up job "%s" not started: %s', $definition->name, $e->getMessage()), true);
+        }
+
+        return true;
     }
 
     /**

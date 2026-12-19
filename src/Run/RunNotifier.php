@@ -71,11 +71,17 @@ final class RunNotifier
      * Reports the end of the run once. Nothing here throws: each part (Studio
      * message, follow-up jobs, every logger) fails on its own and is logged -
      * a worker must not stop because of a report (ADR-0019).
+     *
+     * The report is taken, its parts are noted as they are done, then it is
+     * marked complete. If the worker dies in between, the maintenance task
+     * takes it again and does the parts that are missing (ADR-0023): a part
+     * runs at least once - follow-up jobs exactly once, a mail possibly twice
+     * if the worker died while sending it.
      */
     public function notify(int $runId): void
     {
         try {
-            if (!$this->runs->claimNotification($runId) || null === $run = $this->runs->get($runId)) {
+            if (null === ($done = $this->runs->claimReport($runId)) || null === $run = $this->runs->get($runId)) {
                 return;
             }
             if (null === $run['definition']) {
@@ -91,12 +97,9 @@ final class RunNotifier
         }
         // Only to the starter's own Studio topic (as Studio sends its own "job finished"); runs without a starter (schedule) send none.
         if ($run['ownerId'] > 0) {
-            try {
-                $this->publisher->publish($this->userTopics->getUserTopic($run['ownerId']), ['type' => self::RUN_ENDED, 'run' => $runId, 'definition' => $run['definition'], 'state' => $run['state'], 'owner' => $run['ownerId']]);
-            } catch (\Throwable $e) {
-                $this->failed('the Studio message', $runId, $e);
-            }
+            $this->part($runId, $done, 'studio', 'the Studio message', fn () => $this->publisher->publish($this->userTopics->getUserTopic($run['ownerId']), ['type' => self::RUN_ENDED, 'run' => $runId, 'definition' => $run['definition'], 'state' => $run['state'], 'owner' => $run['ownerId']]));
         }
+        // Not noted as a whole: each follow-up job is started once (FollowUpStarter asks whether the run started it already).
         try {
             $this->followUps->start($run);
         } catch (\Throwable $e) {
@@ -109,30 +112,61 @@ final class RunNotifier
             $maxLevel = $this->maxLevel($run, $entries);
         } catch (\Throwable $e) {
             $this->failed('the loggers', $runId, $e);
+            $this->complete($runId);
 
             return;
         }
-        foreach ($loggers as $logger) {
+        foreach ($loggers as $index => $logger) {
             if (!JobDefinition::triggers($logger, (string) $run['state'], $maxLevel)) {
                 continue;
             }
             $level = array_search($logger['level'], JobDefinition::LOG_LEVELS, true);
             $passed = \array_slice(array_values(array_filter($entries, static fn (array $entry) => array_search($entry['level'], JobDefinition::LOG_LEVELS, true) >= $level)), -self::MAX_ENTRIES);
-            try {
-                match ($logger['type']) {
-                    'notification' => $this->notification($run, $logger),
-                    'email' => $this->mail($run, $logger, $passed),
-                    'console' => $this->consoleLog($run, $passed),
-                    'application_logger' => $this->applicationLog($run, $passed),
-                    'monolog' => $this->channelLog($run, $logger, $passed),
-                    default => null,
-                };
-            } catch (\Throwable $e) {
-                $this->logger->warning('Job Runner: logger {type} of run {run} failed: {error}', ['type' => $logger['type'], 'run' => $runId, 'error' => $e->getMessage()]);
-            }
+            $this->part($runId, $done, 'logger'.$index, 'logger '.$logger['type'], fn () => match ($logger['type']) {
+                'notification' => $this->notification($run, $logger),
+                'email' => $this->mail($run, $logger, $passed),
+                'console' => $this->consoleLog($run, $passed),
+                'application_logger' => $this->applicationLog($run, $passed),
+                'monolog' => $this->channelLog($run, $logger, $passed),
+                default => null,
+            });
             if (JobDefinition::stops($logger, (string) $run['state'])) {
                 break;
             }
+        }
+        $this->complete($runId);
+    }
+
+    /**
+     * One part of the report: skipped if an earlier attempt did it, noted when
+     * it is through - also if it failed with an exception (logged; repeating
+     * it would fail again). Only a part the worker died in is done again.
+     *
+     * @param list<string> $done
+     */
+    private function part(int $runId, array $done, string $key, string $what, callable $do): void
+    {
+        if (\in_array($key, $done, true)) {
+            return;
+        }
+        try {
+            $do();
+        } catch (\Throwable $e) {
+            $this->failed($what, $runId, $e);
+        }
+        try {
+            $this->runs->reportPartDone($runId, $key);
+        } catch (\Throwable $e) {
+            $this->failed('noting '.$what, $runId, $e);
+        }
+    }
+
+    private function complete(int $runId): void
+    {
+        try {
+            $this->runs->reportDone($runId);
+        } catch (\Throwable $e) {
+            $this->failed('completing the report', $runId, $e);
         }
     }
 

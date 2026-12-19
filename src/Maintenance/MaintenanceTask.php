@@ -69,9 +69,18 @@ final class MaintenanceTask implements TaskInterface
             foreach ($this->runs->unreported(time() - 86400) as $id) {
                 $this->notifier->notify($id);
             }
+            // begun several times and never finished: something in it kills the worker - said once, not tried forever
+            foreach ($this->runs->abandonedReports(time() - 86400) as $id) {
+                $this->runs->abandonReport($id);
+                $this->log->append($id, 'The end of this run could not be reported completely (follow-up jobs, loggers): the report failed '.RunRepository::REPORT_ATTEMPTS.' times.', true);
+                $this->logger?->error('Job Runner: the end of run {run} could not be reported completely, giving up after {attempts} attempts.', ['run' => $id, 'attempts' => RunRepository::REPORT_ATTEMPTS]);
+            }
         });
         $this->safely('clean-up', $this->cleanUp(...));
-        $this->safely('uploads', fn () => $this->files->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400));
+        $this->safely('uploads', function (): void {
+            $this->files->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400);
+            $this->runs->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400);
+        });
     }
 
     private function cleanUp(): void

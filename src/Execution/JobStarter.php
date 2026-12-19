@@ -126,7 +126,7 @@ final class JobStarter
                 'chain' => null === $previousRun ? null : (int) ($previous['chain'] ?? $previousRun),
             ];
             $run = $this->agent->startJobExecution(new Job($definition->name, $steps, $elements, $environment), $userId ?? self::SYSTEM_USER, self::EXECUTION_CONTEXT);
-            $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain']);
+            $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain'], $previousRun);
             // Merged, not set: the worker may already have started the step.
             $this->runs->mergeContext($run->getId(), array_filter([
                 'definition' => $definition->id,
@@ -217,7 +217,7 @@ final class JobStarter
                     JobParameter::ELEMENT => $this->element($input, $value, $name, $checkFor)->getId(),
                     JobParameter::FOLDER => $this->folder($input, $value, $name, $checkFor),
                     // an upload the starter gave must be their own (ADR-0019)
-                    JobParameter::FILE => $this->files->uploadPath((string) $value, null === $checkFor ? null : (int) $checkFor->getId()) ?? throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]),
+                    JobParameter::FILE => $this->upload($input, (string) $value, $name, $checkFor),
                     default => $value,
                 };
             }
@@ -225,6 +225,21 @@ final class JobStarter
         }
 
         return $values;
+    }
+
+    /**
+     * Path of the upload: the starter's own (ADR-0019) and of a type the parameter allows (ADR-0023).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function upload(array $input, string $token, string $name, ?User $user): string
+    {
+        $path = $this->files->uploadPath($token, $user?->getId());
+        if (null === $path || !RunFiles::hasType($path, $input['fileTypes'] ?? [])) {
+            throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]);
+        }
+
+        return $path;
     }
 
     /** @param array<string, mixed> $input */

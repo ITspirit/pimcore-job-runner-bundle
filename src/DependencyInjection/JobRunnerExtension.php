@@ -34,6 +34,8 @@ final class JobRunnerExtension extends Extension implements PrependExtensionInte
         $container->setParameter('job_runner.keep_days', $config['keep_days']);
         $container->setParameter('job_runner.max_log_bytes', $config['max_log_size'] * 1024 * 1024);
         $container->setParameter('job_runner.email_domains', array_values(array_map(static fn (string $domain) => strtolower(ltrim(trim($domain), '@')), $config['email_domains'])));
+        $container->setParameter('job_runner.max_upload_bytes', $config['max_upload_size'] * 1024 * 1024);
+        $container->setParameter('job_runner.uploads_total_bytes', $config['uploads_total_size'] * 1024 * 1024);
         $container->setParameter('job_runner.sidebar_icons', $config['sidebar_icons']);
         $container->setParameter('job_runner.definitions', $config['definitions']);
         $container->setParameter('job_runner.actions', [

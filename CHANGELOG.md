@@ -33,3 +33,10 @@ Hardening before the first release (ADR-0019, ADR-0020):
 - Run index table `job_runner_run` (migration for existing installations).
 - `/overview` endpoint, run list without counting on reload, polling without overlap.
 - Job class elements write the run's state at most once a second.
+
+### Robustness
+
+- The report of a run's end (Studio message, follow-up jobs, loggers) is resumed if its worker
+  died; follow-up jobs start exactly once, the limit of a chain holds for parallel workers
+  (ADR-0023).
+- Upload limits: size of a file, space of all uploads, file types per field; counted atomically.

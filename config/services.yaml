@@ -16,6 +16,8 @@ services:
         tags: ['controller.service_arguments']
         arguments:
             $sidebarIcons: '%job_runner.sidebar_icons%'
+            $maxUploadBytes: '%job_runner.max_upload_bytes%'
+            $uploadsTotalBytes: '%job_runner.uploads_total_bytes%'
 
     Itspirit\JobRunnerBundle\Run\EmailRecipientPolicy:
         arguments:

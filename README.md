@@ -102,6 +102,10 @@ job_runner:
     # E-mail loggers may only send to these domains (empty = any). Default: []
     # Checked when a job is saved and again before every mail.
     email_domains: ['example.com']
+    # Largest file (MB) for a file parameter, 0 = PHP's limits only. Default: 100
+    max_upload_size: 100
+    # Space (MB) all kept uploads may take, 0 = no limit. Default: 5000
+    uploads_total_size: 5000
     # Registers the demo commands and the demo job class. Default: false
     enable_demo_jobs: false
 ```
@@ -326,18 +330,25 @@ final class TranslateProducts implements JobInterface
   (`message()`, `advance()`, ...), so long steps should report at least every few minutes. A webhook
   may wait as long as the job's timeout (an hour without one). A run no worker handled for 24 hours
   (queued behind others or between steps, message lost) fails too.
-- **Several hosts:** the parallel limit (`maxParallel`) and schedules count under a Symfony lock -
+- **Several hosts:** the parallel limit (`maxParallel`), schedules, chains of follow-up jobs and
+  the upload quota count under a Symfony lock -
   with workers on more than one host configure a shared lock store (`framework.lock`, e.g. Redis or
   the database).
 - **Updates:** after updating the bundle run its database migrations:
   `bin/console doctrine:migrations:migrate --prefix='Itspirit\JobRunnerBundle'` (1.0: the run index
-  table `job_runner_run`, filled from the existing runs). New installations get it from
+  table `job_runner_run`, filled from the existing runs, and the table of uploads). New installations get it from
   `pimcore:bundle:install`.
-- **Uploads** for file parameters are limited by PHP (`upload_max_filesize`, `post_max_size`) and
-  to 50 per user and day, and deleted after 30 days. An upload belongs to its uploader.
-- **Maintenance** deletes at most 2000 runs per call (the rest next time) and reports the end of
-  runs whose report was lost (e.g. a worker crashed right after the end) within a day. If the
-  watchdog fails a run whose command still runs on the same host, it stops that command.
+- **Uploads** for file parameters are limited by `max_upload_size` (and PHP's
+  `upload_max_filesize`, `post_max_size`), `uploads_total_size` for all of them and 50 per user
+  and day; they are deleted after 30 days. An upload belongs to its uploader. A field can restrict
+  the type: `#[JobParameter('file', type: JobParameter::FILE, fileTypes: ['csv', 'xlsx'])]`.
+  `var/job-runner` needs no execute permission for files and must be outside the document root
+  (it is, in a standard Pimcore project).
+- **Maintenance** deletes at most 2000 runs per call (the rest next time). It also finishes
+  reports of a run's end that a worker began and did not complete (it died): follow-up jobs are
+  started exactly once, a mail may arrive twice. After 3 attempts it gives up and says so in the
+  run's log. If the watchdog fails a run whose command still runs on the same host, it stops that
+  command.
 - **Logs** stop at `max_log_size` (100 MB by default); lines are written whole.
 - **Logs and files** of runs deleted otherwise (e.g. by the engine's own clean-up) are removed by
   the maintenance task after a day.

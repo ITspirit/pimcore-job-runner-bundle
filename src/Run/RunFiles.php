@@ -95,19 +95,6 @@ final class RunFiles
         return $path;
     }
 
-    /** Number of uploads of the user since $since (timestamp). */
-    public function uploadsSince(int $owner, int $since): int
-    {
-        $count = 0;
-        foreach (glob($this->dir.'/uploads/*/'.self::OWNER_FILE) ?: [] as $file) {
-            if (filemtime($file) >= $since && (string) $owner === file_get_contents($file)) {
-                ++$count;
-            }
-        }
-
-        return $count;
-    }
-
     /**
      * Runs that have a folder of files, last changed before $before.
      *
@@ -134,6 +121,17 @@ final class RunFiles
                 rmdir($dir);
             }
         }
+    }
+
+    /**
+     * Whether the file name has one of the extensions (lower case, without
+     * dot); any name if none are given.
+     *
+     * @param list<string> $types
+     */
+    public static function hasType(string $name, array $types): bool
+    {
+        return [] === $types || \in_array(strtolower(pathinfo(self::safeName($name), \PATHINFO_EXTENSION)), $types, true);
     }
 
     private static function safeName(string $name): string

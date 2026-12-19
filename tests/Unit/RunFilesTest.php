@@ -54,7 +54,14 @@ final class RunFilesTest extends TestCase
         self::assertNotNull($files->uploadPath($token, 12));
         self::assertNull($files->uploadPath($token, 13));
         self::assertNull($files->uploadPath(explode('/', $token)[0].'/.owner'));
-        self::assertSame(1, $files->uploadsSince(12, time() - 60));
-        self::assertSame(0, $files->uploadsSince(13, time() - 60));
+    }
+
+    public function testFileTypesAreCheckedByTheExtensionOfTheSafeName(): void
+    {
+        self::assertTrue(RunFiles::hasType('Import.CSV', ['csv', 'xlsx']));
+        self::assertTrue(RunFiles::hasType('anything.exe', []));
+        self::assertFalse(RunFiles::hasType('import.csv.php', ['csv']));
+        self::assertFalse(RunFiles::hasType('csv', ['csv']));
+        self::assertFalse(RunFiles::hasType('import.csv ', ['txt']));
     }
 }

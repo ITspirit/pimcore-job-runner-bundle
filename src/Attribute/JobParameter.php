@@ -45,6 +45,7 @@ final readonly class JobParameter
      * @param string|null                         $pattern     text: regular expression the value must match (without delimiters)
      * @param bool                                $multiple    job classes: several values (a list)
      * @param mixed                               $default     job classes: default value
+     * @param list<string>                        $fileTypes   file: allowed file name extensions, e.g. ['csv', 'xlsx'] (empty = any)
      */
     public function __construct(
         public string $name,
@@ -61,6 +62,7 @@ final readonly class JobParameter
         public bool $multiple = false,
         public mixed $default = null,
         public string $description = '',
+        public array $fileTypes = [],
     ) {
     }
 }

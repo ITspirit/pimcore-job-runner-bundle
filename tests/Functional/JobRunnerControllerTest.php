@@ -28,6 +28,8 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
 use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 
@@ -309,6 +311,30 @@ final class JobRunnerControllerTest extends KernelTestCase
         }
         $token = $this->json($upload($uploader, $withFile))['token'];
 
+        // limits: type of the field, size of a file, space of all uploads (ADR-0023)
+        $typed = function (JobRunnerController $controller, string $name, string $content = 'x') use ($withFile): JsonResponse {
+            $file = (string) tempnam(sys_get_temp_dir(), 'job-runner-upload');
+            file_put_contents($file, $content);
+            $request = new Request(['definition' => $withFile, 'parameter' => 'file']);
+            $request->files->set('file', new UploadedFile($file, $name, null, null, true));
+
+            return $controller->upload($request);
+        };
+        self::assertSame(['message' => 'job-runner.error.upload-type', 'params' => ['types' => 'csv, txt']], $this->json($typed($uploader, 'script.php')));
+        self::assertSame(['message' => 'job-runner.error.upload-type', 'params' => ['types' => 'csv, txt']], $this->json($typed($uploader, 'list.csv.exe')));
+        $small = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2', maxUploadBytes: 3);
+        self::assertSame('job-runner.error.upload-too-large', $this->json($typed($small, 'list.csv', 'four'))['message']);
+        self::assertArrayHasKey('token', $this->json($typed($small, 'list.csv', 'abc')));
+        $used = \Pimcore::getContainer()->get(RunRepository::class)->uploadBytes();
+        $full = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2', uploadsTotalBytes: $used + 1);
+        try {
+            $typed($full, 'list.csv', 'ab');
+            self::fail('Upload beyond the space for uploads accepted');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.upload-space', $e->getMessage());
+        }
+        self::assertArrayHasKey('token', $this->json($typed($full, 'list.csv', 'a')));
+
         self::assertIsInt($this->json($uploader->start($this->request(['values' => ['file' => $token]]), $withFile))['run']);
         $other = $definer->start($this->request(['values' => ['file' => $token]]), $withFile); // someone else's upload
         self::assertSame(400, $other->getStatusCode());
@@ -446,7 +472,7 @@ final class JobRunnerControllerTest extends KernelTestCase
      * @param array<string, array<string, mixed>> $configured  definitions of the configuration
      * @param list<string>                        $logChannels
      */
-    private function controller(array $permissions, bool $admin = false, array $roles = [], string $name = self::JOB_NAME, array $configured = [], array $logChannels = []): JobRunnerController
+    private function controller(array $permissions, bool $admin = false, array $roles = [], string $name = self::JOB_NAME, array $configured = [], array $logChannels = [], int $maxUploadBytes = 0, int $uploadsTotalBytes = 0): JobRunnerController
     {
         $pimcoreUser = PimcoreUser::getByName($name) ?? PimcoreUser::create(['parentId' => 0, 'name' => $name, 'active' => true, 'admin' => $admin]);
         $pimcoreUser->setPermissions($permissions);
@@ -469,6 +495,9 @@ final class JobRunnerControllerTest extends KernelTestCase
             $service(RunFiles::class),
             (new \ReflectionProperty(JobStarter::class, 'agent'))->getValue($starter),
             $logChannels,
+            locks: new LockFactory(new InMemoryStore()),
+            maxUploadBytes: $maxUploadBytes,
+            uploadsTotalBytes: $uploadsTotalBytes,
         );
         $controller->setContainer($container);
 
@@ -501,6 +530,7 @@ final class JobRunnerControllerTest extends KernelTestCase
         PimcoreUser::getByName(self::JOB_NAME)?->delete();
         PimcoreUser::getByName(self::JOB_NAME.'-2')?->delete();
         PimcoreUser::getByName(self::JOB_NAME.'-3')?->delete();
+        Db::get()->executeStatement('DELETE FROM job_runner_upload');
         (new JobDefinitionRepository())->delete('imported-test');
         (new JobDefinitionRepository())->delete('imported-test-2');
         PimcoreUser\Role::getByName(self::JOB_NAME)?->delete();

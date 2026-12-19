@@ -121,6 +121,8 @@ export interface ParameterField {
   elementType?: 'object' | 'asset' | 'document'
   classes?: string[]
   pattern?: string
+  /** file: allowed file name extensions (none = any) */
+  fileTypes?: string[]
   min?: number
   max?: number
 }

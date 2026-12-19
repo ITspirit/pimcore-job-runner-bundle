@@ -39,6 +39,7 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Routing\Attribute\Route;
 
 /**
@@ -83,6 +84,11 @@ final class JobRunnerController extends AbstractController
         /** @var array{left: bool, right: bool} Job Runner icons in Studio's sidebars (job_runner.sidebar_icons) */
         private readonly array $sidebarIcons = ['left' => true, 'right' => true],
         private readonly EmailRecipientPolicy $emails = new EmailRecipientPolicy(),
+        private readonly ?LockFactory $locks = null,
+        /** @var int largest upload in bytes, 0 = PHP's limits only (job_runner.max_upload_size) */
+        private readonly int $maxUploadBytes = 0,
+        /** @var int bytes all kept uploads may take, 0 = no limit (job_runner.uploads_total_size) */
+        private readonly int $uploadsTotalBytes = 0,
     ) {
     }
 
@@ -459,22 +465,48 @@ final class JobRunnerController extends AbstractController
             if (!self::defines($user)) {
                 throw new AccessDeniedHttpException();
             }
+            $fileParameters = null;
         } else {
             $definition = $this->executable($definitionId, $user);
-            $types = array_column(array_column($this->commands->parameters($definition->command), 'input'), 'type');
-            if (!\in_array(JobParameter::FILE, $types, true)) {
+            $fileParameters = array_filter($this->commands->parameters($definition->command), static fn (array $parameter) => JobParameter::FILE === ($parameter['input']['type'] ?? null));
+            if ([] === $fileParameters) {
                 throw new BadRequestHttpException('job-runner.error.upload-not-expected');
             }
-        }
-        if ($this->files->uploadsSince((int) $user->getId(), time() - 86400) >= self::MAX_UPLOADS_PER_DAY) {
-            throw new BadRequestHttpException('job-runner.error.upload-limit');
         }
         $file = $request->files->get('file');
         if (!$file instanceof UploadedFile || !$file->isValid()) {
             throw new BadRequestHttpException('job-runner.error.upload-failed');
         }
+        // The types of the field it is for (?parameter=), else of any file field of the job; the start checks its field again.
+        if (null !== $fileParameters) {
+            $name = (string) $request->query->get('parameter', '');
+            $fields = array_filter($fileParameters, static fn (array $parameter) => '' === $name || $parameter['name'] === $name);
+            $allowed = array_filter($fields, static fn (array $parameter) => RunFiles::hasType($file->getClientOriginalName(), $parameter['input']['fileTypes'] ?? []));
+            if ([] === $allowed) {
+                return new JsonResponse(['message' => 'job-runner.error.upload-type', 'params' => ['types' => implode(', ', array_unique(array_merge(...array_values(array_map(static fn (array $parameter) => $parameter['input']['fileTypes'] ?? [], $fields)))))]], 400);
+            }
+        }
+        $size = (int) $file->getSize();
+        if ($this->maxUploadBytes > 0 && $size > $this->maxUploadBytes) {
+            return new JsonResponse(['message' => 'job-runner.error.upload-too-large', 'params' => ['max' => (string) (int) ($this->maxUploadBytes / 1048576)]], 400);
+        }
+        // Counting and storing under a lock: parallel uploads must not pass the limits together (ADR-0023).
+        $lock = $this->locks?->createLock('job-runner-uploads', 60);
+        $lock?->acquire(true);
+        try {
+            if ($this->runs->uploadsOf((int) $user->getId(), time() - 86400)['count'] >= self::MAX_UPLOADS_PER_DAY) {
+                throw new BadRequestHttpException('job-runner.error.upload-limit');
+            }
+            if ($this->uploadsTotalBytes > 0 && $this->runs->uploadBytes() + $size > $this->uploadsTotalBytes) {
+                throw new BadRequestHttpException('job-runner.error.upload-space');
+            }
+            $token = $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId());
+            $this->runs->addUpload($token, (int) $user->getId(), $size);
+        } finally {
+            $lock?->release();
+        }
 
-        return new JsonResponse(['token' => $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId()), 'name' => $file->getClientOriginalName()]);
+        return new JsonResponse(['token' => $token, 'name' => $file->getClientOriginalName()]);
     }
 
     #[Route('/input-jobs', name: 'input_jobs', methods: ['GET'])]

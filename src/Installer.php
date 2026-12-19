@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle;
 
-use Itspirit\JobRunnerBundle\Migrations\Version20261215000000;
+use Itspirit\JobRunnerBundle\Migrations\Version20261219000000;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Db;
 use Pimcore\Extension\Bundle\Installer\SettingsStoreAwareInstaller;
@@ -47,12 +47,13 @@ final class Installer extends SettingsStoreAwareInstaller
             Db::get()->delete('users_permission_definitions', ['`key`' => $permission]);
         }
         Db::get()->executeStatement('DROP TABLE IF EXISTS '.RunRepository::INDEX_TABLE);
+        Db::get()->executeStatement('DROP TABLE IF EXISTS '.RunRepository::UPLOAD_TABLE);
 
         parent::uninstall();
     }
 
     public function getLastMigrationVersionClassName(): string
     {
-        return Version20261215000000::class;
+        return Version20261219000000::class;
     }
 }
