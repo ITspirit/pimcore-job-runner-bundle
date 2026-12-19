@@ -6,7 +6,8 @@
   "homepage": "https://github.com/itspirit/pimcore-job-runner-bundle",
   "support": {
     "issues": "https://github.com/itspirit/pimcore-job-runner-bundle/issues",
-    "source": "https://github.com/itspirit/pimcore-job-runner-bundle"
+    "source": "https://github.com/itspirit/pimcore-job-runner-bundle",
+    "security": "https://github.com/itspirit/pimcore-job-runner-bundle/security/policy"
   },
   "authors": [
     {
