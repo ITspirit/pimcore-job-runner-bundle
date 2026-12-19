@@ -90,6 +90,16 @@ jobs:
       PIMCORE_PRODUCT_KEY: ${{ secrets.PIMCORE_PRODUCT_KEY }}
       PIMCORE_MINOR: ${{ matrix.pimcore }}
     steps:
+      - name: Require functional test credentials for releases
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          for key in PIMCORE_ENCRYPTION_SECRET PIMCORE_INSTANCE_IDENTIFIER PIMCORE_PRODUCT_KEY; do
+            if [[ -z "${!key:-}" ]]; then
+              echo "::error::Missing repository secret $key. Release requires functional tests."
+              exit 1
+            fi
+          done
       # runner.* is not available in a job's env, only in steps
       - name: App directory
         run: echo "APP_DIR=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
