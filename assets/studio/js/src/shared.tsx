@@ -151,6 +151,7 @@ export interface Run {
   progress: { total: number, done: number } | null
   message: string | null
   warnings: string[]
+  reportFailed: string[] | null
   warningCount: number
   artifacts: Artifact[]
   log?: string

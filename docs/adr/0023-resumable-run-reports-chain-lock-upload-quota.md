@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted - superseded in part (guarantee for follow-up jobs, failed parts, 24-hour window) by [ADR-0026](0026-report-guarantees-as-they-are.md) |
 | **Date** | 2026-12-19 |
 | **Decided by** | Michael Frank (SP Consult GmbH) |
 

@@ -31,7 +31,7 @@ final class Version20261219000000 extends AbstractMigration
         foreach (RunRepository::indexTableSql() as $sql) {
             $this->addSql($sql);
         }
-        foreach (RunRepository::upgradeSql($this->connection) as $sql) {
+        foreach ([...RunRepository::upgradeSql($this->connection), ...RunRepository::backfillSql()] as $sql) {
             $this->addSql($sql);
         }
     }

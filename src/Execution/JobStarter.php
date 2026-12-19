@@ -124,6 +124,9 @@ final class JobStarter
                 'chainDepth' => null === $previousRun ? 0 : 1 + (int) ($previous['chainDepth'] ?? 0),
                 // first run of a chain of follow-up jobs (ADR-0019)
                 'chain' => null === $previousRun ? null : (int) ($previous['chain'] ?? $previousRun),
+                // stored with the run in the statement that creates it: what tells a resumed report that
+                // this follow-up job was started, even if this process dies before the next line (ADR-0026)
+                'previous' => $previousRun,
             ];
             $run = $this->agent->startJobExecution(new Job($definition->name, $steps, $elements, $environment), $userId ?? self::SYSTEM_USER, self::EXECUTION_CONTEXT);
             $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain'], $previousRun);

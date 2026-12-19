@@ -17,7 +17,7 @@ final class RunView
     /** Fields of RunRepository's run every viewer gets as they are. */
     private const array FIELDS = [
         'id', 'name', 'definition', 'commandName', 'state', 'error', 'exitCode', 'values', 'progress', 'message', 'warnings',
-        'warningCount', 'artifacts', 'scheduled', 'element', 'selection', 'previous', 'input', 'ownerId', 'owner', 'created', 'modified',
+        'warningCount', 'artifacts', 'scheduled', 'element', 'selection', 'previous', 'reportFailed', 'input', 'ownerId', 'owner', 'created', 'modified',
     ];
 
     /**

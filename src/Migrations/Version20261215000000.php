@@ -27,7 +27,7 @@ final class Version20261215000000 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        foreach (RunRepository::indexTableSql() as $sql) {
+        foreach ([...RunRepository::indexTableSql(), ...RunRepository::backfillSql()] as $sql) {
             $this->addSql($sql);
         }
     }

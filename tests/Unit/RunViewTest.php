@@ -12,7 +12,7 @@ final class RunViewTest extends TestCase
     private const array RUN = [
         'id' => 7, 'name' => 'Import', 'definition' => 'abc', 'command' => 'app:import --token=fixed -- file.csv', 'commandName' => 'app:import',
         'state' => 'finished', 'error' => null, 'exitCode' => 0, 'values' => ['file' => 'file.csv'], 'progress' => null, 'message' => null,
-        'warnings' => [], 'warningCount' => 0, 'artifacts' => [], 'scheduled' => false, 'element' => null, 'selection' => null, 'previous' => null,
+        'warnings' => [], 'warningCount' => 0, 'artifacts' => [], 'scheduled' => false, 'element' => null, 'selection' => null, 'previous' => null, 'reportFailed' => null,
         'input' => null, 'ownerId' => 2, 'owner' => 'editor', 'created' => 1, 'modified' => 2,
     ];
 

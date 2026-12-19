@@ -41,6 +41,7 @@ Hardening before the first release (ADR-0019, ADR-0020):
 ### Robustness
 
 - The report of a run's end (Studio message, follow-up jobs, loggers) is resumed if its worker
-  died; follow-up jobs start exactly once, the limit of a chain holds for parallel workers
-  (ADR-0023).
+  died or a part failed (3 attempts, shown with the run); one follow-up run is created per run and
+  job, the limit of a chain holds for parallel workers; runs of any duration are covered
+  (ADR-0023, ADR-0026).
 - Upload limits: size of a file, space of all uploads, file types per field; counted atomically.

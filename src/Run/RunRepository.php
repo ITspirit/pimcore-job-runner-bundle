@@ -48,6 +48,9 @@ final class RunRepository
     /** ... at most this often: a report that kills its worker every time must not do so forever. */
     public const int REPORT_ATTEMPTS = 3;
 
+    /** Reports are taken up again for runs that ended (were last changed) within this time - whenever they started. */
+    public const int REPORT_MAX_AGE = 30 * 86400;
+
     public function __construct(private readonly Connection $db)
     {
     }
@@ -61,7 +64,7 @@ final class RunRepository
         foreach (self::indexTableSql() as $sql) {
             $db->executeStatement($sql);
         }
-        foreach (self::upgradeSql($db) as $sql) {
+        foreach ([...self::upgradeSql($db), ...self::backfillSql()] as $sql) {
             $db->executeStatement($sql);
         }
     }
@@ -92,7 +95,7 @@ final class RunRepository
                 ADD KEY report (reportDone, created)',
             'UPDATE '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id
                 SET j.previous = CAST(JSON_EXTRACT(r.context, \'$.previous\') AS UNSIGNED),
-                    j.reportDone = IF(JSON_EXTRACT(r.context, \'$.notified\') IS NULL, NULL, r.modificationDate)',
+                    j.reportDone = IF(r.state NOT IN '.self::ACTIVE_STATES.' AND (JSON_EXTRACT(r.context, \'$.notified\') IS NOT NULL OR r.modificationDate < UNIX_TIMESTAMP() - 86400), r.modificationDate, NULL)',
         ];
     }
 
@@ -120,9 +123,6 @@ final class RunRepository
                 KEY report (reportDone, created),
                 CONSTRAINT fk_'.self::INDEX_TABLE.'_id FOREIGN KEY (id) REFERENCES '.self::TABLE.' (id) ON DELETE CASCADE
             ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
-            'INSERT IGNORE INTO '.self::INDEX_TABLE.' (id, definition, ownerId, created, chain)
-                SELECT id, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(context, \'$.definition\')), \'\'), ownerId, creationDate, CAST(JSON_EXTRACT(context, \'$.chain\') AS UNSIGNED)
-                FROM '.self::TABLE.' WHERE executionContext = \''.JobStarter::EXECUTION_CONTEXT.'\'',
             'CREATE TABLE IF NOT EXISTS '.self::UPLOAD_TABLE.' (
                 token VARCHAR(190) NOT NULL,
                 ownerId INT NOT NULL,
@@ -132,6 +132,23 @@ final class RunRepository
                 KEY owner_created (ownerId, created),
                 KEY created (created)
             ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+        ];
+    }
+
+    /**
+     * Rows for the runs that have none - after the table has all its columns.
+     *
+     * @return list<string>
+     */
+    public static function backfillSql(): array
+    {
+        return [
+            // Runs that were reported or ended more than a day ago count as reported: the report looks for
+            // open ones whatever their age (ADR-0026), and an installation must not report its history.
+            'INSERT IGNORE INTO '.self::INDEX_TABLE.' (id, definition, ownerId, created, chain, reportDone)
+                SELECT id, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(context, \'$.definition\')), \'\'), ownerId, creationDate, CAST(JSON_EXTRACT(context, \'$.chain\') AS UNSIGNED),
+                    IF(state NOT IN '.self::ACTIVE_STATES.' AND (JSON_EXTRACT(context, \'$.notified\') IS NOT NULL OR modificationDate < UNIX_TIMESTAMP() - 86400), modificationDate, NULL)
+                FROM '.self::TABLE.' WHERE executionContext = \''.JobStarter::EXECUTION_CONTEXT.'\'',
         ];
     }
 
@@ -149,10 +166,40 @@ final class RunRepository
         );
     }
 
-    /** Whether the run already started the job as a follow-up job - a report taken up again must not start it twice. */
+    /**
+     * Whether the run already started the job as a follow-up job - a report
+     * taken up again must not start it twice.
+     *
+     * The index row says so. A starter that died between creating the run and
+     * writing that row left none: then the run itself says it - the engine
+     * stores "previous" and "definition" with it in the statement that creates
+     * it (the job's environment data). Such a run gets its row here (ADR-0026).
+     */
     public function followUpStarted(int $previous, string $definitionId): bool
     {
-        return false !== $this->db->fetchOne('SELECT 1 FROM '.self::INDEX_TABLE.' WHERE previous = ? AND definition = ? LIMIT 1', [$previous, $definitionId]);
+        if (false !== $this->db->fetchOne('SELECT 1 FROM '.self::INDEX_TABLE.' WHERE previous = ? AND definition = ? LIMIT 1', [$previous, $definitionId])) {
+            return true;
+        }
+        // only runs created after $previous whose row is missing or does not know its previous run
+        $unregistered = $this->db->fetchOne(
+            'SELECT r.id FROM '.self::TABLE.' r LEFT JOIN '.self::INDEX_TABLE.' j ON j.id = r.id
+                WHERE r.id > ? AND r.executionContext = ? AND (j.id IS NULL OR j.previous IS NULL) AND JSON_VALID(r.serializedJob)
+                    AND CAST(JSON_EXTRACT(r.serializedJob, \'$.environmentData.previous\') AS UNSIGNED) = ?
+                    AND JSON_UNQUOTE(JSON_EXTRACT(r.serializedJob, \'$.environmentData.definition\')) = ?
+                ORDER BY r.id LIMIT 1',
+            [$previous, JobStarter::EXECUTION_CONTEXT, $previous, $definitionId],
+        );
+        if (false === $unregistered) {
+            return false;
+        }
+        $this->db->executeStatement(
+            'INSERT INTO '.self::INDEX_TABLE.' (id, definition, ownerId, created, chain, previous)
+                SELECT id, ?, ownerId, creationDate, CAST(JSON_EXTRACT(serializedJob, \'$.environmentData.chain\') AS UNSIGNED), ? FROM '.self::TABLE.' WHERE id = ?
+                ON DUPLICATE KEY UPDATE definition = VALUES(definition), chain = VALUES(chain), previous = VALUES(previous)',
+            [$definitionId, $previous, (int) $unregistered],
+        );
+
+        return true;
     }
 
     /**
@@ -389,9 +436,9 @@ final class RunRepository
     }
 
     /**
-     * Ended runs created since $since whose end was not reported, and that
-     * have not changed for $quietFor seconds (a worker may still be at it) -
-     * reported later by the maintenance task.
+     * Runs that ended since $since - whenever they were started - whose end
+     * was not reported completely, and that have not changed for $quietFor
+     * seconds (a worker may still be at it) - reported by the maintenance task.
      *
      * @return list<int>
      */
@@ -399,9 +446,9 @@ final class RunRepository
     {
         return array_map('intval', $this->db->fetchFirstColumn(
             'SELECT j.id FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id
-                WHERE j.reportDone IS NULL AND j.created >= ? AND j.reportAttempts < ? AND (j.reportClaimed IS NULL OR j.reportClaimed < ?)
-                    AND r.state NOT IN '.self::ACTIVE_STATES.' AND r.modificationDate < ? ORDER BY j.id LIMIT 500',
-            [$since, self::REPORT_ATTEMPTS, time() - self::REPORT_RETRY_AFTER, time() - $quietFor],
+                WHERE j.reportDone IS NULL AND j.reportAttempts < ? AND (j.reportClaimed IS NULL OR j.reportClaimed < ?)
+                    AND r.state NOT IN '.self::ACTIVE_STATES.' AND r.modificationDate >= ? AND r.modificationDate < ? ORDER BY j.id LIMIT 500',
+            [self::REPORT_ATTEMPTS, time() - self::REPORT_RETRY_AFTER, $since, time() - $quietFor],
         ));
     }
 
@@ -414,8 +461,9 @@ final class RunRepository
     public function abandonedReports(int $since): array
     {
         return array_map('intval', $this->db->fetchFirstColumn(
-            'SELECT id FROM '.self::INDEX_TABLE.' WHERE reportDone IS NULL AND created >= ? AND reportAttempts >= ? AND reportClaimed < ? ORDER BY id LIMIT 100',
-            [$since, self::REPORT_ATTEMPTS, time() - self::REPORT_RETRY_AFTER],
+            'SELECT j.id FROM '.self::INDEX_TABLE.' j JOIN '.self::TABLE.' r ON r.id = j.id
+                WHERE j.reportDone IS NULL AND j.reportAttempts >= ? AND j.reportClaimed < ? AND r.modificationDate >= ? ORDER BY j.id LIMIT 100',
+            [self::REPORT_ATTEMPTS, time() - self::REPORT_RETRY_AFTER, $since],
         ));
     }
 
@@ -685,6 +733,8 @@ final class RunRepository
             'element' => $context['element'] ?? null,
             'selection' => null === $row['selectionCount'] ? null : (int) $row['selectionCount'],
             'previous' => $context['previous'] ?? null,
+            // parts of the report of its end that failed (ADR-0026), null if none
+            'reportFailed' => $context['reportFailed'] ?? null,
             'input' => isset($context['input']) ? ['id' => $context['input']['id'], 'path' => $context['input']['path'], 'class' => $context['input']['class']] : null,
             'ownerId' => null === $row['ownerId'] ? null : (int) $row['ownerId'],
             'owner' => $owner?->getName(),

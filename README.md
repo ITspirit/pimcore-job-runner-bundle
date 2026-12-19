@@ -134,7 +134,10 @@ Without loggers the starter gets a Studio notification. The old `notify` setting
 as the same user, optionally with the run's values for parameters of the same name; what happened
 is in the ended run's log, the follow-up run links back to it (`previous`). A follow-up job starts
 only if the user who started the run may start it. Chains stop after 10 jobs in a row and after 100
-runs in all (a job may follow itself).
+runs in all (a job may follow itself). For each run one follow-up run is created, also if a worker
+dies while reporting the end - but a run can be repeated by a user, and a worker that dies in it
+leaves its work half done: **a follow-up job that writes to other systems (exports, orders, ERP)
+should be idempotent.**
 
 **Shell commands** run as own process like console commands (log, cancel, timeout; no start
 form). **Webhooks** send the configured request; the status is logged (the answer only with
@@ -347,9 +350,12 @@ final class TranslateProducts implements JobInterface
   `var/job-runner` needs no execute permission for files and must be outside the document root
   (it is, in a standard Pimcore project).
 - **Maintenance** deletes at most 2000 runs per call (the rest next time). It also finishes
-  reports of a run's end that a worker began and did not complete (it died): follow-up jobs are
-  started exactly once, a mail may arrive twice. After 3 attempts it gives up and says so in the
-  run's log. If the watchdog fails a run whose command still runs on the same host, it stops that
+  reports of a run's end (Studio message, follow-up jobs, loggers) that were not completed -
+  because the worker died or a part failed, e.g. a mail server that was not reachable: what
+  succeeded is not repeated, what failed is tried again after 10 minutes, 3 attempts in all. A
+  mail may arrive twice if the worker died while sending it. The run shows in Studio what is
+  missing; after the last attempt its log says so. This holds for runs that ended within the last
+  30 days, however long they ran. If the watchdog fails a run whose command still runs on the same host, it stops that
   command.
 - **Logs** stop at `max_log_size` (100 MB by default); lines are written whole.
 - **Logs and files** of runs deleted otherwise (e.g. by the engine's own clean-up) are removed by
