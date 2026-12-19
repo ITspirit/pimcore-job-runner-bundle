@@ -28,6 +28,11 @@ cd "$APP_DIR"
 step "Composer"
 composer require --no-interaction --no-scripts -W 'itspirit/pimcore-job-runner-bundle:*@dev' symfony/doctrine-messenger
 composer require --dev --no-interaction --no-scripts phpstan/phpstan friendsofphp/php-cs-fixer
+# The search client of the same minor version as Pimcore: the generic data index of 2026.3 allows the
+# client 2026.4, whose OpenSearch library reports a missing alias as existing - the install then fails
+# creating the search index ("alias [...] missing").
+PIMCORE_MINOR="$(composer show pimcore/pimcore --format=json | php -r 'preg_match("/^v?(\d+\.\d+)\./", json_decode(stream_get_contents(STDIN), true)["versions"][0], $m); echo $m[1];')"
+composer require --no-interaction --no-scripts -W "pimcore/opensearch-client:~${PIMCORE_MINOR}.0"
 
 step "Configuration"
 grep -q JobRunnerBundle config/bundles.php \
