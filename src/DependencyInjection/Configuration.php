@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle\DependencyInjection;
 
+use Itspirit\JobRunnerBundle\Definition\JobDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
@@ -29,6 +30,18 @@ final class Configuration implements ConfigurationInterface
                             ->scalarNode('name')->isRequired()->cannotBeEmpty()->end()
                             ->scalarNode('command')->isRequired()->cannotBeEmpty()->end()
                         ->end()
+                        // The other keys are not described here (they are those of an export), but they are
+                        // checked: a misspelt key or access list would silently open the job (ADR-0025).
+                        ->validate()->always(static function (array $definition): array {
+                            if ([] !== $unknown = JobDefinition::unknownKeys($definition)) {
+                                throw new \InvalidArgumentException('Unknown key "'.implode('", "', $unknown).'". Allowed: '.implode(', ', array_diff(JobDefinition::KEYS, ['id', 'readOnly', 'accessUnresolved'])).'.');
+                            }
+                            if (null !== $error = JobDefinition::accessError($definition['access'] ?? null)) {
+                                throw new \InvalidArgumentException('"access" '.$error.'. Example: access: { view: [editors], execute: [finance_admins] }');
+                            }
+
+                            return $definition;
+                        })->end()
                     ->end()
                 ->end()
                 ->arrayNode('shell_commands')

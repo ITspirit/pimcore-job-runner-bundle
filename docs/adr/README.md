@@ -30,3 +30,4 @@ rewritten - a new one supersedes it.
 | [0022](0022-one-order-for-values-and-what-leaves-the-system.md) | One order for start values; what the bundle logs, mails and registers by default | Accepted | 2026-12-19 |
 | [0023](0023-resumable-run-reports-chain-lock-upload-quota.md) | Reports of a run's end can be resumed; chain limit under a lock; upload quota | Accepted | 2026-12-19 |
 | [0024](0024-verified-releases-signed-tags-sboms-vex.md) | Verified releases - reproducible plugin archive, signed tags, three SBOMs, VEX | Accepted | 2026-12-19 |
+| [0025](0025-strict-access-schema-upload-names-starter-check.md) | A strict schema for access lists; bounded upload names; `starterMay()` denies what it cannot decide | Accepted | 2026-12-19 |

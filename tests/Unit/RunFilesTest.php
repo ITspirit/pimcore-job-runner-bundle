@@ -56,6 +56,41 @@ final class RunFilesTest extends TestCase
         self::assertNull($files->uploadPath(explode('/', $token)[0].'/.owner'));
     }
 
+    public function testLongNamesAreCutAndKeepTheirExtension(): void
+    {
+        $files = new RunFiles($this->dir);
+
+        $token = $files->storeUpload($this->source, str_repeat('a', 300).'.csv', 12);
+        [, $name] = explode('/', $token);
+        self::assertSame(RunFiles::NAME_BYTES, \strlen($name));
+        self::assertStringEndsWith('a.csv', $name);
+        self::assertLessThanOrEqual(190, \strlen($token), 'fits the table of uploads');
+        self::assertNotNull($files->uploadPath($token, 12));
+        self::assertTrue(RunFiles::hasType($name, ['csv']));
+
+        // multi-byte characters are not cut in the middle
+        [, $name] = explode('/', $files->storeUpload($this->source, str_repeat('ä', 200).'.xlsx'));
+        self::assertLessThanOrEqual(RunFiles::NAME_BYTES, \strlen($name));
+        self::assertTrue(mb_check_encoding($name, 'UTF-8'));
+        self::assertStringEndsWith('ä.xlsx', $name);
+        // no extension to keep
+        self::assertSame(RunFiles::NAME_BYTES, \strlen(explode('/', $files->storeUpload($this->source, str_repeat('b', 300)))[1]));
+    }
+
+    public function testAnUploadCanBeRemovedAgain(): void
+    {
+        $files = new RunFiles($this->dir);
+        $token = $files->storeUpload($this->source, 'import.csv', 12);
+        $other = $files->storeUpload($this->source, 'import.csv', 12);
+
+        $files->deleteUpload($token);
+        $files->deleteUpload('../'.$other);
+
+        self::assertNull($files->uploadPath($token));
+        self::assertDirectoryDoesNotExist($this->dir.'/uploads/'.explode('/', $token)[0]);
+        self::assertNotNull($files->uploadPath($other));
+    }
+
     public function testFileTypesAreCheckedByTheExtensionOfTheSafeName(): void
     {
         self::assertTrue(RunFiles::hasType('Import.CSV', ['csv', 'xlsx']));

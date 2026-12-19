@@ -246,6 +246,31 @@ final class JobRunnerControllerTest extends KernelTestCase
         self::assertNull((new JobDefinitionRepository())->get('imported-test'));
         self::assertNull((new JobDefinitionRepository())->get('imported-test-2'));
 
+        // access lists of the wrong shape and misspelt keys: refused, not read as "no limit" (ADR-0025)
+        foreach ([['access' => ['execut' => [self::JOB_NAME.'-role']]], ['access' => self::JOB_NAME.'-role'], ['access' => ['execute' => self::JOB_NAME.'-role']]] as $malformed) {
+            try {
+                $definer->importDefinitions($this->request(['id' => 'imported-test', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo'] + $malformed));
+                self::fail('Imported '.json_encode($malformed));
+            } catch (BadRequestHttpException $e) {
+                self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+            }
+            try {
+                $definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo'] + $malformed));
+                self::fail('Saved '.json_encode($malformed));
+            } catch (BadRequestHttpException $e) {
+                self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+            }
+        }
+        try {
+            $definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'access' => ['execute' => [self::JOB_NAME.'-role']]]));
+            self::fail('Saved an access list of names: Studio sends ids');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+        }
+        $misspelt = $definer->importDefinitions($this->request(['id' => 'imported-test', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'acess' => ['execute' => [self::JOB_NAME.'-role']]]));
+        self::assertSame(['message' => 'job-runner.error.import-keys-unknown', 'params' => ['names' => 'acess']], $this->json($misspelt));
+        self::assertNull((new JobDefinitionRepository())->get('imported-test'));
+
         // a user or role deleted later: the list keeps limiting the job, the export keeps the entry
         $leaving = PimcoreUser::create(['parentId' => 0, 'name' => self::JOB_NAME.'-3', 'active' => true]);
         $leavingId = (int) $leaving->getId();

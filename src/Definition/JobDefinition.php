@@ -116,6 +116,12 @@ final readonly class JobDefinition
     /** @var Access */
     public const array NO_ACCESS_LIMIT = ['view' => [], 'execute' => []];
 
+    /** Entry of the unresolved access lists of a definition whose "access" was malformed: nobody is on it. */
+    public const string INVALID_ACCESS = '(invalid access list)';
+
+    /** What a definition may consist of - in an export, an import and the configuration ("notify": before ADR-0012). */
+    public const array KEYS = ['id', 'name', 'command', 'arguments', 'description', 'parameters', 'presets', 'inputClass', 'schedule', 'maxParallel', 'timeout', 'loggers', 'notify', 'access', 'readOnly', 'context', 'next', 'group', 'shortcut', 'selection', 'active', 'cleanup', 'accessUnresolved'];
+
     /** @var Schedule */
     public const array NO_SCHEDULE = ['cron' => '', 'enabled' => false, 'preset' => '', 'input' => null];
 
@@ -151,7 +157,25 @@ final readonly class JobDefinition
             }
         }
         $schedule = \is_array($data['schedule'] ?? null) ? $data['schedule'] : [];
-        $access = \is_array($data['access'] ?? null) ? $data['access'] : [];
+        // Access lists that are not what they should be never mean "everyone" (ADR-0025): a
+        // malformed value locks the job, names that are no ids stay as unresolved entries.
+        $access = ['view' => [], 'execute' => []];
+        $unresolved = ['view' => self::names($data['accessUnresolved']['view'] ?? []), 'execute' => self::names($data['accessUnresolved']['execute'] ?? [])];
+        if (null !== self::accessError($data['access'] ?? null)) {
+            $unresolved = ['view' => [...$unresolved['view'], self::INVALID_ACCESS], 'execute' => [...$unresolved['execute'], self::INVALID_ACCESS]];
+        } else {
+            foreach (['view', 'execute'] as $list) {
+                foreach ($data['access'][$list] ?? [] as $entry) {
+                    if (\is_int($entry) || (\is_string($entry) && ctype_digit($entry))) {
+                        $access[$list][] = (int) $entry;
+                    } else {
+                        $unresolved[$list][] = trim((string) $entry);
+                    }
+                }
+                $access[$list] = array_values(array_unique($access[$list]));
+                $unresolved[$list] = array_values(array_unique($unresolved[$list]));
+            }
+        }
         $context = \is_array($data['context'] ?? null) ? $data['context'] : [];
         $selection = \is_array($data['selection'] ?? null) ? $data['selection'] : [];
         $presets = [];
@@ -179,7 +203,7 @@ final readonly class JobDefinition
             max(0, (int) ($data['maxParallel'] ?? 1)),
             max(0, (int) ($data['timeout'] ?? 0)),
             self::loggers($data),
-            ['view' => self::ids($access['view'] ?? []), 'execute' => self::ids($access['execute'] ?? [])],
+            $access,
             (bool) ($data['readOnly'] ?? false),
             [
                 'types' => array_values(array_intersect(self::CONTEXT_TYPES, (array) ($context['types'] ?? []))),
@@ -196,8 +220,53 @@ final readonly class JobDefinition
                 'days' => max(0, (int) ($data['cleanup']['days'] ?? 0)),
                 'keep' => max(0, (int) ($data['cleanup']['keep'] ?? 0)),
             ] : self::DEFAULT_CLEANUP,
-            ['view' => self::names($data['accessUnresolved']['view'] ?? []), 'execute' => self::names($data['accessUnresolved']['execute'] ?? [])],
+            $unresolved,
         );
+    }
+
+    /**
+     * What is wrong with the value of "access", null if nothing: it is absent
+     * or a map with nothing but "view" and "execute", each a list of user/role
+     * ids or (not with $idsOnly) names. A misspelt key or a plain value would
+     * otherwise be read as "no limit" (ADR-0025).
+     */
+    public static function accessError(mixed $access, bool $idsOnly = false): ?string
+    {
+        if (null === $access) {
+            return null;
+        }
+        if (!\is_array($access)) {
+            return 'must be a map with the lists "view" and "execute", got '.get_debug_type($access);
+        }
+        if ([] !== $unknown = array_diff(array_map('strval', array_keys($access)), ['view', 'execute'])) {
+            return 'unknown key "'.implode('", "', $unknown).'" - allowed are "view" and "execute"';
+        }
+        foreach ($access as $list => $entries) {
+            if (!\is_array($entries) || !array_is_list($entries)) {
+                return '"'.$list.'" must be a list of users or roles';
+            }
+            foreach ($entries as $entry) {
+                $isId = \is_int($entry) || (\is_string($entry) && ctype_digit($entry));
+                if (!$isId && ($idsOnly || !\is_string($entry) || '' === trim($entry))) {
+                    return '"'.$list.'" must list '.($idsOnly ? 'ids of users or roles' : 'names or ids of users or roles');
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Keys of $data that are no key of a definition - a misspelt "access" or
+     * "active" must not go unnoticed (ADR-0025).
+     *
+     * @param array<array-key, mixed> $data
+     *
+     * @return list<string>
+     */
+    public static function unknownKeys(array $data): array
+    {
+        return array_values(array_diff(array_map('strval', array_keys($data)), self::KEYS));
     }
 
     /**

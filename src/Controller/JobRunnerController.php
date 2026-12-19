@@ -195,6 +195,10 @@ final class JobRunnerController extends AbstractController
         $data = $request->toArray();
         $data['presets'] = $existing->presets ?? []; // presets have their own endpoints
         unset($data['readOnly'], $data['accessUnresolved']);
+        // Studio sends ids; anything else must not be read as "no limit" (ADR-0025)
+        if (null !== JobDefinition::accessError($data['access'] ?? null, idsOnly: true)) {
+            throw new BadRequestHttpException('job-runner.error.access-invalid');
+        }
         $definition = JobDefinition::fromArray($id ?? JobDefinitionRepository::newId(), $data);
         $this->validate($definition);
         $this->definitions->save($definition);
@@ -236,6 +240,13 @@ final class JobRunnerController extends AbstractController
         foreach (array_is_list($data) ? $data : [$data] as $entry) {
             if (!\is_array($entry)) {
                 throw new BadRequestHttpException('job-runner.error.import-invalid');
+            }
+            // The same rules as for the configuration: no unknown keys, access lists of the right shape (ADR-0025).
+            if ([] !== $keys = JobDefinition::unknownKeys($entry)) {
+                return new JsonResponse(['message' => 'job-runner.error.import-keys-unknown', 'params' => ['names' => implode(', ', $keys)]], 400);
+            }
+            if (null !== JobDefinition::accessError($entry['access'] ?? null)) {
+                throw new BadRequestHttpException('job-runner.error.access-invalid');
             }
             [$entry, $missing, $missingAccess] = DefinitionTransfer::import($entry);
             $id = preg_replace('/[^A-Za-z0-9_.-]/', '', (string) ($entry['id'] ?? '')) ?: JobDefinitionRepository::newId();
@@ -501,7 +512,13 @@ final class JobRunnerController extends AbstractController
                 throw new BadRequestHttpException('job-runner.error.upload-space');
             }
             $token = $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId());
-            $this->runs->addUpload($token, (int) $user->getId(), $size);
+            try {
+                $this->runs->addUpload($token, (int) $user->getId(), $size);
+            } catch (\Throwable $e) {
+                // not counted for the quota: then it must not stay either (ADR-0025)
+                $this->files->deleteUpload($token);
+                throw $e;
+            }
         } finally {
             $lock?->release();
         }

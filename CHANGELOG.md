@@ -18,6 +18,9 @@ Hardening before the first release (ADR-0019, ADR-0020):
   jobs stay limited, imports are refused (ADR-0021).
 - Shell commands are logged by name; `email_domains` is enforced before every mail; the demo
   commands and job class are only registered with `enable_demo_jobs` (ADR-0022).
+- `access` has a strict schema (only the lists `view` and `execute`); a misspelt key of a configured
+  job is a configuration error, an import with one is refused. `starterMay()` denies what it cannot
+  decide. Upload names are cut to 120 bytes (ADR-0025).
 - Fixed parameters are applied before values are checked and resolved (a fixed upload reaches the
   command as its path); `JobContext::effectiveParameters()`, `starter()`, `starterMay()`.
 - Follow-up jobs check the starter's permission; chains limited to 100 runs.

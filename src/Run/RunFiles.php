@@ -13,6 +13,9 @@ final class RunFiles
     /** Who uploaded a file (user id), next to the file - its name cannot be one of an upload (leading dot). */
     private const string OWNER_FILE = '.owner';
 
+    /** Longest name of a stored upload, in bytes. */
+    public const int NAME_BYTES = 120;
+
     public function __construct(private readonly string $dir)
     {
     }
@@ -77,6 +80,18 @@ final class RunFiles
         return $folder.'/'.$name;
     }
 
+    /** Removes an upload (its folder) again. */
+    public function deleteUpload(string $token): void
+    {
+        $folder = explode('/', $token)[0];
+        if (1 !== preg_match('/^[0-9a-f]{16}$/', $folder)) {
+            return;
+        }
+        $dir = $this->dir.'/uploads/'.$folder;
+        array_map('unlink', [...(glob($dir.'/*') ?: []), ...(glob($dir.'/'.self::OWNER_FILE) ?: [])]);
+        @rmdir($dir);
+    }
+
     /**
      * Path of the uploaded file, null if there is none - or, with $owner, if
      * someone else uploaded it.
@@ -137,6 +152,13 @@ final class RunFiles
     private static function safeName(string $name): string
     {
         $name = trim(preg_replace('/[^\w.\- ]+/u', '_', basename($name)) ?? '', ' .');
+        // Not longer than NAME_BYTES, the extension kept: file systems allow 255 bytes, the table of
+        // uploads 190 characters for folder/name (ADR-0025).
+        if (\strlen($name) > self::NAME_BYTES) {
+            $dot = strrpos($name, '.');
+            $extension = false !== $dot && $dot > 0 && \strlen($name) - $dot <= 21 ? substr($name, $dot) : '';
+            $name = rtrim(mb_strcut($name, 0, self::NAME_BYTES - \strlen($extension), 'UTF-8'), ' .').$extension;
+        }
 
         return '' === $name ? 'file' : $name;
     }

@@ -87,7 +87,9 @@ job_runner:
             loggers:
                 - { type: notification, starter: true }
                 - { type: email, states: [failed, finished_with_errors], to: [ops@example.com] }
-            access: { execute: [editors] }
+            # only the lists "view" and "execute", users/roles by name; anything else (a misspelt
+            # key here or anywhere in the definition, a plain value) is a configuration error
+            access: { view: [editors], execute: [finance_admins] }
             next: [{ job: publish-export, when: success, passValues: false }]
     # Besides console commands and job classes - offered as "shell:<name>", "webhook:<name>",
     # "message:<name>"; only what is configured here, a job cannot change it.
@@ -372,7 +374,8 @@ final class TranslateProducts implements JobInterface
   the command or job class reads below them is not. Grant the right to start a job like the right
   to see what it processes and writes to its log, or let the job ask:
   `$job->starterMay($element)` (also `'publish'`, `'delete'`, ...) and `$job->starter()` in
-  `JobContext` - scheduled runs have no starter and act as the system.
+  `JobContext` - scheduled runs have no starter and act as the system. `starterMay()` is `false`
+  whenever it cannot decide: the starter was deleted or deactivated, or the run cannot be found.
 - Requests that change something (POST, PUT, DELETE) must send `X-Requested-With: XMLHttpRequest`
   (CSRF protection; Studio does). Scripts calling the API must send it, too.
 - `allowed_commands` matches command names, not aliases; `job-runner:start` is never allowed
