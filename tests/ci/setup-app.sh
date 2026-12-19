@@ -6,9 +6,9 @@
 #   DATABASE_URL       mysql://user:password@host:3306/name (empty database)
 #   DB_SERVER_VERSION  e.g. 8.4.0 or mariadb-10.11.0
 #   PIMCORE_OPENSEARCH_DSN  e.g. opensearch://opensearch:9200?ssl=false
-#   PIMCORE_VERSION    skeleton constraint, default ^2026.3
+#   PIMCORE_VERSION    skeleton constraint, default ~<PIMCORE_MINOR>.0 or ^2026.3
 #   PIMCORE_MINOR      e.g. 2026.4: Pimcore and Studio of that minor version (default: the newest
-#                      the bundle allows)
+#                      the bundle allows) - only for a new app, an existing one keeps its version
 #   PIMCORE_ENCRYPTION_SECRET, PIMCORE_INSTANCE_IDENTIFIER, PIMCORE_PRODUCT_KEY
 #                      a registered Pimcore product (https://license.pimcore.com/register) -
 #                      without them only composer runs (lint, phpstan, unit tests)
@@ -19,21 +19,25 @@ BUNDLE_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 step() { printf '\e[0;36m>> %s\e[m\n' "$*"; }
 
 if [ ! -f "$APP_DIR/composer.lock" ]; then
-  step "Pimcore skeleton ${PIMCORE_VERSION:-^2026.3}"
-  composer create-project "pimcore/skeleton:${PIMCORE_VERSION:-^2026.3}" "$APP_DIR" --no-install --no-interaction --no-scripts
+  # the skeleton of a minor version requires that Pimcore
+  SKELETON="${PIMCORE_VERSION:-${PIMCORE_MINOR:+~${PIMCORE_MINOR}.0}}"
+  SKELETON="${SKELETON:-^2026.3}"
+  step "Pimcore skeleton $SKELETON"
+  composer create-project "pimcore/skeleton:$SKELETON" "$APP_DIR" --no-install --no-interaction --no-scripts
   cd "$APP_DIR"
   composer config repositories.job-runner "{\"type\": \"path\", \"url\": \"$BUNDLE_DIR\", \"options\": {\"symlink\": true}}"
   composer config minimum-stability dev
   composer config prefer-stable true
+  if [ -n "${PIMCORE_MINOR:-}" ]; then
+    # platform-version (required by the skeleton) fixes the versions of all Pimcore packages of a
+    # release - set before anything is resolved, a locked app cannot change its minor version
+    composer require --no-update --no-interaction "pimcore/platform-version:~${PIMCORE_MINOR}.0"
+  fi
 fi
 cd "$APP_DIR"
 step "Composer"
 composer require --no-interaction --no-scripts -W 'itspirit/pimcore-job-runner-bundle:*@dev' symfony/doctrine-messenger
 composer require --dev --no-interaction --no-scripts phpstan/phpstan friendsofphp/php-cs-fixer
-if [ -n "${PIMCORE_MINOR:-}" ]; then
-  step "Pimcore and Studio $PIMCORE_MINOR"
-  composer require --no-interaction --no-scripts -W "pimcore/pimcore:~${PIMCORE_MINOR}.0" "pimcore/studio-backend-bundle:~${PIMCORE_MINOR}.0" "pimcore/studio-ui-bundle:~${PIMCORE_MINOR}.0"
-fi
 # The search client of the same minor version as Pimcore: the generic data index of 2026.3 allows the
 # client 2026.4, whose OpenSearch library reports a missing alias as existing - the install then fails
 # creating the search index ("alias [...] missing").
