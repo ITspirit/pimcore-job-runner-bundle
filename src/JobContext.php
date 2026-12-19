@@ -10,6 +10,7 @@ use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Model\DataObject\Concrete;
 use Pimcore\Model\Element\ElementInterface;
 use Pimcore\Model\Element\Service as ElementService;
+use Pimcore\Model\User;
 
 /**
  * For commands started by the Job Runner: input, progress, messages,
@@ -114,6 +115,47 @@ final class JobContext
         $context = $this->context();
 
         return $context['input']['values'] ?? $context['values'] ?? [];
+    }
+
+    /**
+     * The parameters as they reached the command, job class or action - the
+     * same for all of them: defaults and fixed values of the definition
+     * applied, elements as id, folders as path, uploads as path of the file,
+     * normalized like on the command line (flags true, lists as lists; what
+     * was not given is missing). input() is what the user entered.
+     *
+     * @return array<string, bool|string|list<string>>
+     */
+    public function effectiveParameters(): array
+    {
+        return $this->boundValues ?? $this->context()['effective'] ?? [];
+    }
+
+    /** The user who started the run; null for scheduled runs, console starts without --user and outside a run. */
+    public function starter(): ?User
+    {
+        $id = null === $this->runId() ? null : ($this->runs->get($this->runId())['ownerId'] ?? null);
+
+        return null === $id || $id <= 0 ? null : User::getById($id);
+    }
+
+    /**
+     * Whether the starter of the run has the permission on the element. The
+     * right to start a job says nothing about the elements it touches: a job
+     * that should respect the starter's element permissions asks here (ADR-0022).
+     * Runs without a starter (schedules) act as the system: true.
+     */
+    public function starterMay(ElementInterface $element, string $permission = 'view'): bool
+    {
+        if (null === $this->runId() || null === $ownerId = ($this->runs->get($this->runId())['ownerId'] ?? null)) {
+            return true;
+        }
+        if ($ownerId <= 0) {
+            return true;
+        }
+        $starter = User::getById($ownerId);
+
+        return null !== $starter && $starter->isActive() && $element->isAllowed($permission, $starter);
     }
 
     /** The input object itself (current state), null without one. */

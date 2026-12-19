@@ -50,6 +50,8 @@ final class ChainsAndActionsTest extends KernelTestCase
         $runs = $this->service(RunRepository::class);
         foreach (Db::get()->fetchFirstColumn("SELECT id FROM generic_execution_engine_job_run WHERE jobName LIKE 'Chain test%'") as $id) {
             $runs->delete((int) $id);
+            // the ids come again in a fresh database: a log left behind would be read by the next run of the tests
+            @unlink($this->service(RunLog::class)->path((int) $id));
         }
         foreach ($this->definitionIds as $id) {
             $this->service(JobDefinitionRepository::class)->delete($id);
@@ -78,7 +80,8 @@ final class ChainsAndActionsTest extends KernelTestCase
         $handler(new RunCommandMessage($run, 0));
 
         $log = $this->log($run);
-        self::assertStringContainsString('Start: echo hello from the shell', $log);
+        self::assertStringContainsString('Start: shell:hello', $log); // by its name: the configured command line is not logged
+        self::assertStringNotContainsString('Start: echo', $log);
         self::assertStringContainsString('| hello from the shell', $log);
         self::assertStringNotContainsString('--ignored', $log);
     }

@@ -61,6 +61,34 @@ final class CommandLine
     }
 
     /**
+     * The values with the definition's fixed parameters applied: a fixed value
+     * replaces what was given, fixed without a value removes it. JobStarter
+     * does this first, so that what it checks and resolves (elements, folders,
+     * uploads) is what the command gets (ADR-0022).
+     *
+     * @param list<array{name: string, ...}> $parameters
+     * @param array<string, Override>        $overrides
+     * @param array<string, mixed>           $values
+     *
+     * @return array<string, mixed>
+     */
+    public static function withFixed(array $parameters, array $overrides, array $values): array
+    {
+        foreach (array_column($parameters, 'name') as $name) {
+            if (!($overrides[$name]['fixed'] ?? false)) {
+                continue;
+            }
+            if (isset($overrides[$name]['value'])) {
+                $values[$name] = $overrides[$name]['value'];
+            } else {
+                unset($values[$name]);
+            }
+        }
+
+        return $values;
+    }
+
+    /**
      * The values that apply: fixed values of the definition win, everything
      * normalized and checked (required, field of the #[JobParameter]); not
      * given values are left out. Job classes get these instead of a command

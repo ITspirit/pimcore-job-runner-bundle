@@ -14,6 +14,7 @@ use Itspirit\JobRunnerBundle\Execution\CommandLine;
 use Itspirit\JobRunnerBundle\Execution\InvalidInput;
 use Itspirit\JobRunnerBundle\Execution\JobStarter;
 use Itspirit\JobRunnerBundle\Installer;
+use Itspirit\JobRunnerBundle\Run\EmailRecipientPolicy;
 use Itspirit\JobRunnerBundle\Run\RunFiles;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
@@ -81,8 +82,7 @@ final class JobRunnerController extends AbstractController
         private readonly array $logChannels = [],
         /** @var array{left: bool, right: bool} Job Runner icons in Studio's sidebars (job_runner.sidebar_icons) */
         private readonly array $sidebarIcons = ['left' => true, 'right' => true],
-        /** @var list<string> domains e-mail loggers may send to, empty = any (job_runner.email_domains) */
-        private readonly array $emailDomains = [],
+        private readonly EmailRecipientPolicy $emails = new EmailRecipientPolicy(),
     ) {
     }
 
@@ -289,7 +289,7 @@ final class JobRunnerController extends AbstractController
                 if (false === filter_var($email, \FILTER_VALIDATE_EMAIL)) {
                     throw new BadRequestHttpException('job-runner.error.email-invalid');
                 }
-                if ([] !== $this->emailDomains && !\in_array(strtolower(substr((string) strrchr($email, '@'), 1)), $this->emailDomains, true)) {
+                if (!$this->emails->allows($email)) {
                     throw new BadRequestHttpException('job-runner.error.email-domain');
                 }
             }

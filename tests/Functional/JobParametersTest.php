@@ -100,6 +100,30 @@ final class JobParametersTest extends KernelTestCase
         }
     }
 
+    public function testAFixedUploadOfTheDefinitionReachesTheCommandAsItsPath(): void
+    {
+        $source = (string) tempnam(sys_get_temp_dir(), 'job-runner-upload');
+        file_put_contents($source, 'abc');
+        $token = $this->service(RunFiles::class)->storeUpload($source, 'fixed.csv');
+        unlink($source);
+        $path = (string) $this->service(RunFiles::class)->uploadPath($token);
+        $definition = $this->definition(['parameters' => ['mode' => ['value' => 'full'], 'file' => ['value' => $token, 'fixed' => true], 'limit' => ['value' => '7', 'fixed' => true]]]);
+
+        // what the starter gives for a fixed parameter does not count - not even its check
+        $run = UnqueuedAgent::starter()->start($definition, null, ['file' => 'no/such-upload.csv', 'limit' => '500']);
+        $this->runIds[] = $run;
+
+        $context = $this->service(RunRepository::class)->context($run);
+        self::assertContains('--file='.$path, $context['arguments']);
+        self::assertNotContains('--file='.$token, $context['arguments']);
+        self::assertContains('--limit=7', $context['arguments']);
+        // the same values for every kind of job: JobContext::effectiveParameters()
+        self::assertSame($path, $context['effective']['file']);
+        self::assertSame('7', $context['effective']['limit']);
+        self::assertSame('full', $context['effective']['mode']);
+        self::assertSame($context['effective'], $this->service(\Itspirit\JobRunnerBundle\JobContext::class)->forRun($run)->effectiveParameters());
+    }
+
     public function testAJobStartsForTheElementOfItsContextMenu(): void
     {
         $folder = DataObject\Service::createFolderByPath('/job-runner-parameters-test');

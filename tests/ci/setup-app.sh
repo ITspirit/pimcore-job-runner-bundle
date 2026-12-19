@@ -46,6 +46,7 @@ YAML
 cat > config/packages/job_runner.yaml <<'YAML'
 job_runner:
     allowed_commands: ['app:*', 'job-runner:*']
+    enable_demo_jobs: true
 YAML
 cat > .env.local <<ENV
 DATABASE_URL=$DATABASE_URL

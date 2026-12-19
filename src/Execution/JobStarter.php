@@ -87,8 +87,13 @@ final class JobStarter
             }
             $values[$definition->context['parameter']] = $element->getId();
         }
+        // One order for all kinds of jobs (ADR-0022): the values that apply (defaults, given, fixed ones of the definition) -
+        // checked and resolved (elements, folders, uploads) - normalized. Only the result reaches the command, job class or action.
         // Elements and folders the starter gave must be visible to them (not checked for the definition's own values and starts without a user).
-        $resolved = $this->resolve($parameters, [...$defaults, ...$values], null === $userId ? null : User::getById($userId), array_keys($values));
+        $applying = CommandLine::withFixed($parameters, $definition->parameters, [...$defaults, ...$values]);
+        $given = array_values(array_filter(array_keys($values), static fn ($name) => !($definition->parameters[$name]['fixed'] ?? false)));
+        $resolved = $this->resolve($parameters, $applying, null === $userId ? null : User::getById($userId), $given);
+        $effective = CommandLine::values($parameters, [], $resolved);
         $type = $this->commands->type($definition->command);
         if (null !== $selection) {
             if ('job' !== $type || [] === $selection || [] !== array_filter($selection, static fn (Concrete $object) => !$definition->offersSelection($object))) {
@@ -96,11 +101,11 @@ final class JobStarter
             }
             $selection = array_map(static fn (Concrete $object) => new ElementDescriptor('object', (int) $object->getId()), $selection);
         }
-        $arguments = 'command' === $type ? [...$definition->argumentList(), ...CommandLine::build($parameters, $definition->parameters, $resolved)] : [];
+        $arguments = 'command' === $type ? [...$definition->argumentList(), ...CommandLine::build($parameters, [], $resolved)] : [];
         [$steps, $elements, $total] = match ($type) {
             'command', 'shell' => [[new JobStep('run_command', RunCommandMessage::class, '', ['command' => $definition->command, 'arguments' => $arguments])], [], null],
-            'job' => $this->jobSteps($definition->command, $this->commands->job($definition->command) ?? throw new \LogicException('Job class is gone'), CommandLine::values($parameters, $definition->parameters, $resolved), $selection),
-            default => [[new JobStep('run_action', RunActionMessage::class, '', ['action' => $definition->command, 'values' => CommandLine::values($parameters, $definition->parameters, $resolved)])], [], null],
+            'job' => $this->jobSteps($definition->command, $this->commands->job($definition->command) ?? throw new \LogicException('Job class is gone'), $effective, $selection),
+            default => [[new JobStep('run_action', RunActionMessage::class, '', ['action' => $definition->command, 'values' => $effective])], [], null],
         };
 
         // Counting and starting under a lock: parallel starts must not both pass the limit.
@@ -130,6 +135,8 @@ final class JobStarter
                 'arguments' => $arguments,
                 'progress' => null === $total ? null : ['total' => $total],
                 'values' => null === $snapshot ? $values : null,
+                // what the command, job class or action really got (JobContext::effectiveParameters())
+                'effective' => $effective,
                 'input' => $snapshot,
                 'timeout' => $definition->timeout ?: null,
                 'scheduled' => $scheduled ?: null,

@@ -27,3 +27,4 @@ rewritten - a new one supersedes it.
 | [0019](0019-audit-security-performance-robustness.md) | Audit fixes - security, performance, robustness | Accepted | 2026-12-15 |
 | [0020](0020-vulnerability-handling-and-supply-chain.md) | Vulnerability handling, supported versions and supply chain | Accepted | 2026-12-15 |
 | [0021](0021-access-lists-fail-closed-and-run-view.md) | Access lists fail closed, runs are returned through an explicit view | Accepted | 2026-12-19 |
+| [0022](0022-one-order-for-values-and-what-leaves-the-system.md) | One order for start values; what the bundle logs, mails and registers by default | Accepted | 2026-12-19 |

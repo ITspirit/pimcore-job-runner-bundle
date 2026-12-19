@@ -63,6 +63,7 @@ final class RunNotifier
         private readonly JobRunRepositoryInterface $jobRuns,
         private readonly UserTopicServiceInterface $userTopics,
         private readonly ?LoggerInterface $applicationLogger = null,
+        private readonly EmailRecipientPolicy $emails = new EmailRecipientPolicy(),
     ) {
     }
 
@@ -316,7 +317,13 @@ final class RunNotifier
      */
     private function mail(array $run, array $logger, array $entries): void
     {
-        if ([] === ($logger['to'] ?? [])) {
+        // Checked again here: the check when saving never saw configured or older definitions (ADR-0022).
+        [$to, $refused] = $this->emails->split(array_values(array_map('strval', $logger['to'] ?? [])));
+        if ([] !== $refused) {
+            $this->logger->error('Job Runner: run {run} is not reported by e-mail to {refused}: not an address of job_runner.email_domains.', ['run' => $run['id'], 'refused' => implode(', ', $refused)]);
+            $this->log->append((int) $run['id'], \sprintf('E-mail not sent to %d address(es): not allowed by job_runner.email_domains.', \count($refused)), true);
+        }
+        if ([] === $to) {
             return;
         }
         $replace = [
@@ -335,7 +342,7 @@ final class RunNotifier
             ."\n\n".$run['commandName']
             .([] === $entries ? '' : "\n\n--- Log ---\n".implode("\n", array_map(static fn (array $entry) => $entry['time'].' '.('info' === $entry['level'] ? '' : strtoupper($entry['level']).' ').$entry['text'], $entries)));
         $mail = new Mail();
-        $mail->to(...$logger['to']);
+        $mail->to(...$to);
         $mail->subject($subject);
         $mail->text($body);
         $mail->send();

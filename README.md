@@ -100,7 +100,10 @@ job_runner:
     # A run's log stops at this size (MB) with a line saying so, 0 = no limit. Default: 100
     max_log_size: 100
     # E-mail loggers may only send to these domains (empty = any). Default: []
+    # Checked when a job is saved and again before every mail.
     email_domains: ['example.com']
+    # Registers the demo commands and the demo job class. Default: false
+    enable_demo_jobs: false
 ```
 
 A webhook logs its answer only with `log_response: true` (its first 2000 characters):
@@ -140,7 +143,9 @@ without them the job would be open to everyone. In `definitions` of the configur
 keep limiting the job (only the entries that exist are admitted, with none only definers and
 admins; the log and the editor say what is missing) until they exist.
 
-`job-runner:demo` (`--seconds=5`, `--warn`, `--fail`) is a demo command for trying it out.
+`job-runner:demo` (`--seconds=5`, `--warn`, `--fail`) is a demo command for trying it out. The
+demos (`job-runner:demo`, `job-runner:demo-parameters`, `job-runner:demo-job`) are only registered
+with `job_runner.enable_demo_jobs: true` - not meant for production.
 
 ## How it works
 
@@ -189,6 +194,11 @@ protected function execute(InputInterface $input, OutputInterface $output): int
     return Command::SUCCESS;
 }
 ```
+
+`input()` is what the user entered (or the fields of the input object).
+`effectiveParameters()` is what the command really got - the same for commands and job classes:
+defaults and fixed values of the definition applied, elements as id, folders as path, uploads as
+path of the file.
 
 Outside the Job Runner (plain CLI) all `JobContext` calls do nothing.
 
@@ -344,7 +354,14 @@ final class TranslateProducts implements JobInterface
   fixed arguments, parameter overrides, loggers and access lists of a job.
 - Webhooks are logged as scheme, host and path (no credentials, no query string); headers and body
   are never logged, the answer only with `log_response`.
-- Users without `job_runner_define` see a run's command without its arguments.
+- Users without `job_runner_define` see a run's command without its arguments. The log names a
+  shell command by its configured name, never its command line.
+- **Starting a job is not a right on the elements it touches.** A job runs with the rights of the
+  worker. Elements and folders a user *enters* are checked against the user's permissions; what
+  the command or job class reads below them is not. Grant the right to start a job like the right
+  to see what it processes and writes to its log, or let the job ask:
+  `$job->starterMay($element)` (also `'publish'`, `'delete'`, ...) and `$job->starter()` in
+  `JobContext` - scheduled runs have no starter and act as the system.
 - Requests that change something (POST, PUT, DELETE) must send `X-Requested-With: XMLHttpRequest`
   (CSRF protection; Studio does). Scripts calling the API must send it, too.
 - `allowed_commands` matches command names, not aliases; `job-runner:start` is never allowed

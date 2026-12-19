@@ -16,6 +16,10 @@ Hardening before the first release (ADR-0019, ADR-0020):
 - Run commands with their arguments only for definers; CSRF header required for changing requests.
 - Access lists naming users or roles that do not exist never open a job to everyone: configured
   jobs stay limited, imports are refused (ADR-0021).
+- Shell commands are logged by name; `email_domains` is enforced before every mail; the demo
+  commands and job class are only registered with `enable_demo_jobs` (ADR-0022).
+- Fixed parameters are applied before values are checked and resolved (a fixed upload reaches the
+  command as its path); `JobContext::effectiveParameters()`, `starter()`, `starterMay()`.
 - Follow-up jobs check the starter's permission; chains limited to 100 runs.
 - `allowed_commands` without aliases, `job-runner:start` never allowed.
 - Webhook URLs logged without credentials, answers only with `log_response`.

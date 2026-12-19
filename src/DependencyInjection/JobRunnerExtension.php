@@ -6,10 +6,13 @@ namespace Itspirit\JobRunnerBundle\DependencyInjection;
 
 use Itspirit\JobRunnerBundle\Attribute\AsJob;
 use Itspirit\JobRunnerBundle\Attribute\ParameterOptions;
+use Itspirit\JobRunnerBundle\Command\DemoCommand;
+use Itspirit\JobRunnerBundle\Command\DemoParametersCommand;
 use Itspirit\JobRunnerBundle\Execution\JobStarter;
 use Itspirit\JobRunnerBundle\Execution\RunActionMessage;
 use Itspirit\JobRunnerBundle\Execution\RunCommandMessage;
 use Itspirit\JobRunnerBundle\Execution\RunJobStepMessage;
+use Itspirit\JobRunnerBundle\Job\DemoJob;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -43,6 +46,12 @@ final class JobRunnerExtension extends Extension implements PrependExtensionInte
             $definition->addTag('job_runner.job', ['name' => $job->name]);
         });
         (new YamlFileLoader($container, new FileLocator(__DIR__.'/../../config')))->load('services.yaml');
+        // The demos read objects and write their paths to the log: only where they are asked for (ADR-0022).
+        if (!$config['enable_demo_jobs']) {
+            foreach ([DemoCommand::class, DemoParametersCommand::class, DemoJob::class] as $demo) {
+                $container->removeDefinition($demo);
+            }
+        }
     }
 
     /**

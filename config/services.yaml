@@ -16,7 +16,10 @@ services:
         tags: ['controller.service_arguments']
         arguments:
             $sidebarIcons: '%job_runner.sidebar_icons%'
-            $emailDomains: '%job_runner.email_domains%'
+
+    Itspirit\JobRunnerBundle\Run\EmailRecipientPolicy:
+        arguments:
+            $domains: '%job_runner.email_domains%'
 
     Itspirit\JobRunnerBundle\Command\StartCommand: ~
 
