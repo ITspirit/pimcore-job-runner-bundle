@@ -25,8 +25,9 @@ Hardening before the first release (ADR-0019, ADR-0020):
 - Webhook URLs logged without credentials, answers only with `log_response`.
 - Uploads belong to their uploader and to jobs with a file field, 50 per user and day.
 - Limits for log size, selections, input objects and bulk deletion; optional `email_domains`.
-- `SECURITY.md`, Dependabot, `composer audit`/`npm audit` in CI, actions pinned to commits,
-  releases with SBOMs and build provenance.
+- `SECURITY.md`, Dependabot, `composer audit`/`npm audit` in CI, actions pinned to commits.
+- Releases (ADR-0024): signed tags verified against `allowed_signers`, plugin archive rebuilt and
+  compared byte for byte, three SBOMs, VEX document, build provenance. Support until 31 Dec 2029.
 
 ### Performance
 

@@ -1,7 +1,13 @@
 name: Release
 
-# A signed tag v* publishes a GitHub release with the Studio plugin archive, SBOMs (CycloneDX) of the
-# Composer and npm dependencies and build provenance attestations (ADR-0020).
+# A signed tag v<version> publishes a GitHub release (ADR-0024):
+#   1. verify  - the tag is annotated, signed by an allowed signer whose key is not revoked, on the
+#                default branch, and names the plugin's version. The script and the key files are
+#                taken from the default branch, not from the tag.
+#   2. ci      - the whole CI for the tagged commit.
+#   3. release - the plugin archive is rebuilt and must be the committed one; bills of materials,
+#                VEX document and build provenance attestations; then the release.
+# Protect the trust base in the repository settings: see SECURITY.md ("Releases").
 on:
   push:
     tags: ['v*']
@@ -9,50 +15,94 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  verify:
+    name: Tag signature
     runs-on: ubuntu-latest
+    steps:
+      - name: Trust base (default branch)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trust
+          persist-credentials: false
+      - name: Tagged sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag
+        working-directory: src
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # checkout leaves a lightweight copy of the tag: fetch the tag object itself (with its signature)
+          git fetch --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME" "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          ../trust/tools/verify-release-tag.sh "$GITHUB_REF_NAME" \
+            ../trust/.github/release-signers/allowed_signers ../trust/.github/release-signers/revoked_keys "origin/$DEFAULT_BRANCH"
+
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  release:
+    name: Release
+    needs: [verify, ci]
+    runs-on: ubuntu-latest
+    # an environment with required reviewers / restricted to v* tags (repository settings)
+    environment: release
     permissions:
       contents: write      # create the release
       id-token: write      # sign the attestations
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Plugin archive - rebuilt, must be the committed one
+        run: tools/build-plugin.sh --verify
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: assets/studio/package-lock.json
-      - name: Studio plugin
+      - name: Vulnerabilities assessed, bundled packages listed
         working-directory: assets/studio
         run: |
-          npm ci
           npm audit --omit=dev --audit-level=high
-          npm run build
-      - name: Committed plugin archive (build-dist) matches the sources
-        run: test -z "$(git status --porcelain -- build-dist)" || { git status -- build-dist; exit 1; }
-      - name: SBOM of the plugin's npm dependencies
-        working-directory: assets/studio
-        run: npm sbom --omit=dev --sbom-format=cyclonedx > "$GITHUB_WORKSPACE/job-runner-studio-plugin.cdx.json"
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node ../../tools/check-vulnerabilities.mjs < "$RUNNER_TEMP/npm-audit.json"
+      - name: SBOM - npm packages in the plugin archive, and the tools it was built with
+        run: |
+          mkdir release
+          node tools/studio-sbom.mjs "${GITHUB_REF_NAME#v}" > release/job-runner-studio-runtime.cdx.json
+          (cd assets/studio && npm sbom --sbom-format=cyclonedx > ../../release/job-runner-studio-build.cdx.json)
+          cp docs/security/vex.openvex.json release/job-runner-bundle.openvex.json
+          cp build-dist/*.zip release/
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
           extensions: bcmath, exif, gd, intl, pdo_mysql, sodium, zip
           coverage: none
           tools: composer:v2
-      - name: SBOM of the Composer dependencies
+      # A reference: the newest versions the bundle's composer.json allows today. An installation has
+      # the versions of its own composer.lock.
+      - name: SBOM - PHP dependencies of a reference installation
+        env:
+          COMPOSER_ROOT_VERSION: ${{ github.ref_name }}
         run: |
           composer global config --no-plugins allow-plugins.cyclonedx/cyclonedx-php-composer true
           composer global require --no-interaction cyclonedx/cyclonedx-php-composer
           composer update --no-install --no-interaction --no-scripts --no-plugins
-          composer CycloneDX:make-sbom --omit=dev --output-format=JSON --output-file=job-runner-bundle.cdx.json
+          composer CycloneDX:make-sbom --omit=dev --output-format=JSON --output-file=release/job-runner-bundle.cdx.json
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-path: |
-            build-dist/*.zip
-            job-runner-bundle.cdx.json
-            job-runner-studio-plugin.cdx.json
+          subject-path: release/*
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes build-dist/*.zip job-runner-bundle.cdx.json job-runner-studio-plugin.cdx.json
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/*

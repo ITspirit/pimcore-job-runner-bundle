@@ -381,8 +381,9 @@ final class TranslateProducts implements JobInterface
 - With `email_domains`, e-mail loggers cannot send run logs outside the organisation.
 - Personal data: runs store the starter's user id and the values entered; logs and result files
   may contain whatever the command writes. Clean-up (`keep_days`, the job's clean-up) deletes them.
-- Vulnerabilities: see [SECURITY.md](SECURITY.md) (reporting, supported versions). Releases carry
-  SBOMs (CycloneDX) and build provenance attestations.
+- Vulnerabilities: see [SECURITY.md](SECURITY.md) (reporting, support until 31 December 2029).
+  Releases are signed tags, verified before publishing; they carry SBOMs (CycloneDX), a VEX
+  document and build provenance attestations. SECURITY.md says how to verify a release.
 - The end of a run is published to the starter's own Studio Mercure topic only (run id, job id,
   state, owner - no output or values).
 
@@ -425,8 +426,13 @@ tests/ci/run-local.sh mysql:8.4 --filter JobRunTest
 ```
 
 Without a product key only code style, phpstan and the unit tests can run - the CI skips the
-functional tests then (e.g. pull requests from forks). The Studio plugin is built with
-`npm ci && npm run build` in `assets/studio`; commit the archive in `build-dist/` it creates.
+functional tests then (e.g. pull requests from forks).
+
+The Studio plugin is built with `tools/build-plugin.sh` (Docker): in a pinned container and at a
+fixed path, because only then the archive is the same everywhere. Commit what it creates -
+`build-dist/` and `docs/security/studio-runtime-packages.json`; the CI rebuilds both and compares
+them byte for byte (`tools/build-plugin.sh --verify`, ADR-0024). `npm run build` in `assets/studio`
+is fine while developing, but its archive will not pass that check.
 
 ## License
 

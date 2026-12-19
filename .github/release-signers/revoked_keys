@@ -1,0 +1,2 @@
+# Public keys that must no longer sign releases (ADR-0024), one per line: <type> <key> [comment]
+# A tag signed with one of them is refused, whatever allowed_signers says.
