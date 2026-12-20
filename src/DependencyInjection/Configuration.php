@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle\DependencyInjection;
 
+use Itspirit\JobRunnerBundle\Definition\JobDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
@@ -29,6 +30,18 @@ final class Configuration implements ConfigurationInterface
                             ->scalarNode('name')->isRequired()->cannotBeEmpty()->end()
                             ->scalarNode('command')->isRequired()->cannotBeEmpty()->end()
                         ->end()
+                        // The other keys are not described here (they are those of an export), but they are
+                        // checked: a misspelt key or access list would silently open the job (ADR-0025).
+                        ->validate()->always(static function (array $definition): array {
+                            if ([] !== $unknown = JobDefinition::unknownKeys($definition)) {
+                                throw new \InvalidArgumentException('Unknown key "'.implode('", "', $unknown).'". Allowed: '.implode(', ', array_diff(JobDefinition::KEYS, ['id', 'readOnly', 'accessUnresolved'])).'.');
+                            }
+                            if (null !== $error = JobDefinition::accessError($definition['access'] ?? null)) {
+                                throw new \InvalidArgumentException('"access" '.$error.'. Example: access: { view: [editors], execute: [finance_admins] }');
+                            }
+
+                            return $definition;
+                        })->end()
                     ->end()
                 ->end()
                 ->arrayNode('shell_commands')
@@ -76,10 +89,24 @@ final class Configuration implements ConfigurationInterface
                         ->booleanNode('right')->defaultTrue()->end()
                     ->end()
                 ->end()
+                ->booleanNode('enable_demo_jobs')
+                    ->info('Registers the demo command(s) and the demo job class (job-runner:demo, job-runner:demo-parameters, job-runner:demo-job). For trying out and tests - off by default.')
+                    ->defaultFalse()
+                ->end()
                 ->integerNode('max_log_size')
                     ->info('A run\'s log stops growing at this many MB (a last line says so), 0 = no limit.')
                     ->min(0)
                     ->defaultValue(100)
+                ->end()
+                ->integerNode('max_upload_size')
+                    ->info('Largest file (MB) for a file parameter, 0 = only PHP\'s limits (upload_max_filesize, post_max_size).')
+                    ->min(0)
+                    ->defaultValue(100)
+                ->end()
+                ->integerNode('uploads_total_size')
+                    ->info('Space (MB) all uploads kept for file parameters may take (they are deleted after 30 days), 0 = no limit.')
+                    ->min(0)
+                    ->defaultValue(5000)
                 ->end()
                 ->arrayNode('email_domains')
                     ->info('Domains e-mail loggers may send to (e.g. "example.com"), empty = any.')

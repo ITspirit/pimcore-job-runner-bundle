@@ -72,8 +72,9 @@ final class RunCommandHandler extends AbstractAutomationActionHandler
 
             $process = new Process($commandLine, $this->projectDir, [JobContext::RUN_ID_VARIABLE => (string) $runId], null, null);
             $process->disableOutput(); // the output goes to the log by the callback, Process must not keep it too
-            // Without the arguments: fixed values of the definition are only shown to who defines jobs (ADR-0019).
-            $this->log->append($runId, \sprintf('Start: %s', null === $shell ? 'bin/console '.$config['command'] : implode(' ', $commandLine)));
+            // Without the arguments: fixed values of the definition are only shown to who defines jobs (ADR-0019);
+            // a shell command by its configured name, its command line may hold paths or credentials (ADR-0022).
+            $this->log->append($runId, \sprintf('Start: %s', null === $shell ? 'bin/console '.$config['command'] : $config['command']));
             $lines = new LogLines(fn (string $text, bool $error) => $this->log->append($runId, $text, $error));
             $process->start(static fn (string $type, string $output) => $lines->add($output, Process::ERR === $type));
             $this->runs->mergeContext($runId, ['pid' => $process->getPid(), 'host' => gethostname() ?: null, 'heartbeat' => time()]);

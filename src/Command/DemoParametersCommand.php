@@ -27,7 +27,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 #[JobParameter('folder', type: JobParameter::FOLDER, label: 'Asset folder', elementType: 'asset')]
 #[JobParameter('class', type: JobParameter::CLASS_NAME, label: 'Class')]
 #[JobParameter('language', type: JobParameter::LANGUAGE, label: 'Languages')]
-#[JobParameter('file', type: JobParameter::FILE, label: 'File')]
+#[JobParameter('file', type: JobParameter::FILE, label: 'File', fileTypes: ['csv', 'txt'])]
 final class DemoParametersCommand extends Command
 {
     private const array OPTIONS = ['mode', 'limit', 'since', 'code', 'element', 'folder', 'class', 'language', 'file'];

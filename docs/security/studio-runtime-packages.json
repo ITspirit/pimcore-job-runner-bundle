@@ -1,0 +1,37 @@
+[
+  {
+    "name": "@module-federation/error-codes",
+    "version": "2.9.7",
+    "license": "MIT"
+  },
+  {
+    "name": "@module-federation/runtime-core",
+    "version": "2.9.7",
+    "license": "MIT"
+  },
+  {
+    "name": "@module-federation/runtime",
+    "version": "2.9.7",
+    "license": "MIT"
+  },
+  {
+    "name": "@module-federation/sdk",
+    "version": "2.9.7",
+    "license": "MIT"
+  },
+  {
+    "name": "@module-federation/webpack-bundler-runtime",
+    "version": "2.9.7",
+    "license": "MIT"
+  },
+  {
+    "name": "cronstrue",
+    "version": "3.67.0",
+    "license": "MIT"
+  },
+  {
+    "name": "react",
+    "version": "18.3.1",
+    "license": "MIT"
+  }
+]

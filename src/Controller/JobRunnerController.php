@@ -14,9 +14,11 @@ use Itspirit\JobRunnerBundle\Execution\CommandLine;
 use Itspirit\JobRunnerBundle\Execution\InvalidInput;
 use Itspirit\JobRunnerBundle\Execution\JobStarter;
 use Itspirit\JobRunnerBundle\Installer;
+use Itspirit\JobRunnerBundle\Run\EmailRecipientPolicy;
 use Itspirit\JobRunnerBundle\Run\RunFiles;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
+use Itspirit\JobRunnerBundle\Run\RunView;
 use Itspirit\JobRunnerBundle\Schedule\ScheduleTickHandler;
 use Pimcore\Bundle\GenericExecutionEngineBundle\Agent\JobExecutionAgentInterface;
 use Pimcore\Model\DataObject;
@@ -37,6 +39,7 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Routing\Attribute\Route;
 
 /**
@@ -80,8 +83,12 @@ final class JobRunnerController extends AbstractController
         private readonly array $logChannels = [],
         /** @var array{left: bool, right: bool} Job Runner icons in Studio's sidebars (job_runner.sidebar_icons) */
         private readonly array $sidebarIcons = ['left' => true, 'right' => true],
-        /** @var list<string> domains e-mail loggers may send to, empty = any (job_runner.email_domains) */
-        private readonly array $emailDomains = [],
+        private readonly EmailRecipientPolicy $emails = new EmailRecipientPolicy(),
+        private readonly ?LockFactory $locks = null,
+        /** @var int largest upload in bytes, 0 = PHP's limits only (job_runner.max_upload_size) */
+        private readonly int $maxUploadBytes = 0,
+        /** @var int bytes all kept uploads may take, 0 = no limit (job_runner.uploads_total_size) */
+        private readonly int $uploadsTotalBytes = 0,
     ) {
     }
 
@@ -118,7 +125,7 @@ final class JobRunnerController extends AbstractController
             'definitions' => array_values(array_map(static fn (JobDefinition $definition) => [
                 ...$definition->toArray(),
                 // only who defines jobs sees fixed arguments and values, presets, loggers (e-mail addresses) and access lists (the start form gets what it needs from /form)
-                ...(self::defines($user) ? [] : ['arguments' => '', 'parameters' => [], 'presets' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT]),
+                ...(self::defines($user) ? [] : ['arguments' => '', 'parameters' => [], 'presets' => [], 'loggers' => [], 'access' => JobDefinition::NO_ACCESS_LIMIT, 'accessUnresolved' => JobDefinition::NO_ACCESS_LIMIT]),
                 'nextRun' => ScheduleTickHandler::nextRun($definition),
                 'canExecute' => $definition->canExecute($user),
             ], $visible)),
@@ -187,7 +194,11 @@ final class JobRunnerController extends AbstractController
         $existing = null === $id ? null : $this->editable($id);
         $data = $request->toArray();
         $data['presets'] = $existing->presets ?? []; // presets have their own endpoints
-        unset($data['readOnly']);
+        unset($data['readOnly'], $data['accessUnresolved']);
+        // Studio sends ids; anything else must not be read as "no limit" (ADR-0025)
+        if (null !== JobDefinition::accessError($data['access'] ?? null, idsOnly: true)) {
+            throw new BadRequestHttpException('job-runner.error.access-invalid');
+        }
         $definition = JobDefinition::fromArray($id ?? JobDefinitionRepository::newId(), $data);
         $this->validate($definition);
         $this->definitions->save($definition);
@@ -222,25 +233,41 @@ final class JobRunnerController extends AbstractController
     {
         $this->user(Installer::DEFINE);
         $data = $request->toArray();
-        $imported = [];
+        // Everything is checked before anything is saved (ADR-0021).
+        $definitions = [];
         $unknown = [];
+        $accessUnknown = [];
         foreach (array_is_list($data) ? $data : [$data] as $entry) {
             if (!\is_array($entry)) {
                 throw new BadRequestHttpException('job-runner.error.import-invalid');
             }
-            [$entry, $missing] = DefinitionTransfer::import($entry);
+            // The same rules as for the configuration: no unknown keys, access lists of the right shape (ADR-0025).
+            if ([] !== $keys = JobDefinition::unknownKeys($entry)) {
+                return new JsonResponse(['message' => 'job-runner.error.import-keys-unknown', 'params' => ['names' => implode(', ', $keys)]], 400);
+            }
+            if (null !== JobDefinition::accessError($entry['access'] ?? null)) {
+                throw new BadRequestHttpException('job-runner.error.access-invalid');
+            }
+            [$entry, $missing, $missingAccess] = DefinitionTransfer::import($entry);
             $id = preg_replace('/[^A-Za-z0-9_.-]/', '', (string) ($entry['id'] ?? '')) ?: JobDefinitionRepository::newId();
             if ($this->definitions->get($id)?->readOnly) {
                 throw new ConflictHttpException('job-runner.error.read-only');
             }
             $definition = JobDefinition::fromArray($id, $entry);
             $this->validate($definition, forImport: true);
-            $this->definitions->save($definition);
-            $imported[] = $definition->name;
+            $definitions[] = $definition;
             $unknown = [...$unknown, ...$missing];
+            $accessUnknown = [...$accessUnknown, ...$missingAccess];
+        }
+        // An access list that lost entries would open the job to everyone: such an import is refused.
+        if ([] !== $accessUnknown) {
+            return new JsonResponse(['message' => 'job-runner.error.import-access-unknown', 'params' => ['names' => implode(', ', array_unique($accessUnknown))]], 400);
+        }
+        foreach ($definitions as $definition) {
+            $this->definitions->save($definition);
         }
 
-        return new JsonResponse(['imported' => $imported, 'unknown' => array_values(array_unique($unknown))]);
+        return new JsonResponse(['imported' => array_map(static fn (JobDefinition $definition) => $definition->name, $definitions), 'unknown' => array_values(array_unique($unknown))]);
     }
 
     /** Rules of a saved definition - errors as translation keys. */
@@ -279,7 +306,7 @@ final class JobRunnerController extends AbstractController
                 if (false === filter_var($email, \FILTER_VALIDATE_EMAIL)) {
                     throw new BadRequestHttpException('job-runner.error.email-invalid');
                 }
-                if ([] !== $this->emailDomains && !\in_array(strtolower(substr((string) strrchr($email, '@'), 1)), $this->emailDomains, true)) {
+                if (!$this->emails->allows($email)) {
                     throw new BadRequestHttpException('job-runner.error.email-domain');
                 }
             }
@@ -449,22 +476,54 @@ final class JobRunnerController extends AbstractController
             if (!self::defines($user)) {
                 throw new AccessDeniedHttpException();
             }
+            $fileParameters = null;
         } else {
             $definition = $this->executable($definitionId, $user);
-            $types = array_column(array_column($this->commands->parameters($definition->command), 'input'), 'type');
-            if (!\in_array(JobParameter::FILE, $types, true)) {
+            $fileParameters = array_filter($this->commands->parameters($definition->command), static fn (array $parameter) => JobParameter::FILE === ($parameter['input']['type'] ?? null));
+            if ([] === $fileParameters) {
                 throw new BadRequestHttpException('job-runner.error.upload-not-expected');
             }
-        }
-        if ($this->files->uploadsSince((int) $user->getId(), time() - 86400) >= self::MAX_UPLOADS_PER_DAY) {
-            throw new BadRequestHttpException('job-runner.error.upload-limit');
         }
         $file = $request->files->get('file');
         if (!$file instanceof UploadedFile || !$file->isValid()) {
             throw new BadRequestHttpException('job-runner.error.upload-failed');
         }
+        // The types of the field it is for (?parameter=), else of any file field of the job; the start checks its field again.
+        if (null !== $fileParameters) {
+            $name = (string) $request->query->get('parameter', '');
+            $fields = array_filter($fileParameters, static fn (array $parameter) => '' === $name || $parameter['name'] === $name);
+            $allowed = array_filter($fields, static fn (array $parameter) => RunFiles::hasType($file->getClientOriginalName(), $parameter['input']['fileTypes'] ?? []));
+            if ([] === $allowed) {
+                return new JsonResponse(['message' => 'job-runner.error.upload-type', 'params' => ['types' => implode(', ', array_unique(array_merge(...array_values(array_map(static fn (array $parameter) => $parameter['input']['fileTypes'] ?? [], $fields)))))]], 400);
+            }
+        }
+        $size = (int) $file->getSize();
+        if ($this->maxUploadBytes > 0 && $size > $this->maxUploadBytes) {
+            return new JsonResponse(['message' => 'job-runner.error.upload-too-large', 'params' => ['max' => (string) (int) ($this->maxUploadBytes / 1048576)]], 400);
+        }
+        // Counting and storing under a lock: parallel uploads must not pass the limits together (ADR-0023).
+        $lock = $this->locks?->createLock('job-runner-uploads', 60);
+        $lock?->acquire(true);
+        try {
+            if ($this->runs->uploadsOf((int) $user->getId(), time() - 86400)['count'] >= self::MAX_UPLOADS_PER_DAY) {
+                throw new BadRequestHttpException('job-runner.error.upload-limit');
+            }
+            if ($this->uploadsTotalBytes > 0 && $this->runs->uploadBytes() + $size > $this->uploadsTotalBytes) {
+                throw new BadRequestHttpException('job-runner.error.upload-space');
+            }
+            $token = $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId());
+            try {
+                $this->runs->addUpload($token, (int) $user->getId(), $size);
+            } catch (\Throwable $e) {
+                // not counted for the quota: then it must not stay either (ADR-0025)
+                $this->files->deleteUpload($token);
+                throw $e;
+            }
+        } finally {
+            $lock?->release();
+        }
 
-        return new JsonResponse(['token' => $this->files->storeUpload($file->getPathname(), $file->getClientOriginalName(), (int) $user->getId()), 'name' => $file->getClientOriginalName()]);
+        return new JsonResponse(['token' => $token, 'name' => $file->getClientOriginalName()]);
     }
 
     #[Route('/input-jobs', name: 'input_jobs', methods: ['GET'])]
@@ -538,7 +597,9 @@ final class JobRunnerController extends AbstractController
      */
     private function forUser(array $runs, User $user): array
     {
-        return self::defines($user) ? $runs : array_map(static fn (array $run) => ['command' => $run['commandName'], ...$run], $runs);
+        $defines = self::defines($user);
+
+        return array_map(static fn (array $run) => RunView::of($run, $defines), $runs);
     }
 
     private static function defines(User $user): bool

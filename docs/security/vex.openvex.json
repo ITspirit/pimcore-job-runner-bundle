@@ -1,0 +1,31 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/itspirit/pimcore-job-runner-bundle/blob/main/docs/security/vex.openvex.json",
+  "author": "SP Consult GmbH",
+  "role": "Maintainer of itspirit/pimcore-job-runner-bundle",
+  "timestamp": "2026-12-19T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": { "name": "GHSA-6jcc-5g8w-32mx", "description": "i18next: deepExtend recurses into inherited built-ins" },
+      "products": [{ "@id": "pkg:composer/itspirit/pimcore-job-runner-bundle", "subcomponents": [{ "@id": "pkg:npm/i18next" }] }],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "i18next is a dependency of @pimcore/studio-ui-bundle, which the plugin needs to build and which Pimcore Studio provides at runtime. No code of i18next is in the plugin archive (docs/security/studio-runtime-packages.json); the version in use is the one of the installed Pimcore Studio."
+    },
+    {
+      "vulnerability": { "name": "GHSA-rfgr-cjwv-66j6", "description": "node-semver: ReDoS in range parsing" },
+      "products": [{ "@id": "pkg:composer/itspirit/pimcore-job-runner-bundle", "subcomponents": [{ "@id": "pkg:npm/semver" }] }],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "semver is used by build tools only (dependency tree of the bundler and of @pimcore/studio-ui-bundle). No code of it is in the plugin archive; it processes no untrusted input during the build."
+    },
+    {
+      "vulnerability": { "name": "GHSA-w5hq-g745-h8pq", "description": "uuid: missing buffer bounds check in v3/v5/v6 when buf is provided" },
+      "products": [{ "@id": "pkg:composer/itspirit/pimcore-job-runner-bundle", "subcomponents": [{ "@id": "pkg:npm/uuid" }] }],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "uuid is a dependency of @pimcore/studio-ui-bundle, provided by Pimcore Studio at runtime. No code of it is in the plugin archive."
+    }
+  ]
+}

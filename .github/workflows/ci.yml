@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # the release runs the whole CI for the tagged commit before it publishes anything
+  workflow_call:
+    secrets:
+      PIMCORE_ENCRYPTION_SECRET: { required: false }
+      PIMCORE_INSTANCE_IDENTIFIER: { required: false }
+      PIMCORE_PRODUCT_KEY: { required: false }
 
 permissions:
   contents: read
@@ -16,35 +22,48 @@ jobs:
   frontend:
     name: Studio plugin
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: assets/studio
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Type check and build in the pinned container, from scratch: the committed archive and the list
+      # of bundled packages must be, byte for byte, what the sources give (ADR-0024).
+      - name: Plugin archive (build-dist) is what the sources build
+        run: tools/build-plugin.sh --verify
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: assets/studio/package-lock.json
-      - run: npm ci
-      # the production dependencies are bundled into the plugin archive (ADR-0020)
-      - run: npm audit --omit=dev --audit-level=high
-      - run: npm run check-types
-      - run: npm run build
-      - name: Committed plugin archive (build-dist) matches the sources
-        run: test -z "$(git status --porcelain -- ../../build-dist)" || { git status -- ../../build-dist; exit 1; }
+      - name: Known vulnerabilities - none of severity high in what is bundled or provided at runtime
+        working-directory: assets/studio
+        run: npm audit --omit=dev --audit-level=high
+      - name: The check of the audit report itself (a failed audit must not pass as "no advisories")
+        run: node --test tools/check-vulnerabilities.test.mjs
+      - name: Known vulnerabilities - every advisory is assessed (VEX), bundled packages are listed
+        working-directory: assets/studio
+        run: |
+          # exit code 1 = advisories found; whether the report is complete and assessed is the script's check
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node ../../tools/check-vulnerabilities.mjs < "$RUNNER_TEMP/npm-audit.json"
+      # as the release does - a broken SBOM must not show up only then
+      - name: Bills of materials can be created
+        run: |
+          node tools/studio-sbom.mjs > "$RUNNER_TEMP/job-runner-studio-runtime.cdx.json"
+          node tools/release-vex.mjs 0.0.0 "$(git show -s --format=%cI HEAD)" > "$RUNNER_TEMP/job-runner-bundle.openvex.json"
+          (cd assets/studio && npm sbom --sbom-format=cyclonedx > "$RUNNER_TEMP/job-runner-studio-build.cdx.json")
+          node -e 'for (const f of process.argv.slice(1)) { const b = JSON.parse(require("fs").readFileSync(f, "utf8")); if (b.bomFormat !== "CycloneDX" || !(b.components.length > 0)) { throw new Error(f) } }' \
+            "$RUNNER_TEMP/job-runner-studio-runtime.cdx.json" "$RUNNER_TEMP/job-runner-studio-build.cdx.json"
 
   php:
     # The test app is a Pimcore skeleton with this bundle (tests/ci/setup-app.sh). Lint, phpstan and
     # unit tests always run; the functional tests need a registered Pimcore product (repository
     # secrets PIMCORE_ENCRYPTION_SECRET, PIMCORE_INSTANCE_IDENTIFIER, PIMCORE_PRODUCT_KEY) and are
     # skipped without them (e.g. pull requests from forks).
-    name: PHP ${{ matrix.php }} / ${{ matrix.db }}
+    name: PHP ${{ matrix.php }} / Pimcore ${{ matrix.pimcore }} / ${{ matrix.db }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         php: ['8.4', '8.5']
+        # every supported minor version of Pimcore and Studio (ADR-0027)
+        pimcore: ['2026.3', '2026.4']
         db: ['mysql:8.4', 'mariadb:10.11', 'mariadb:11.4']
     services:
       db:
@@ -69,7 +88,18 @@ jobs:
       PIMCORE_ENCRYPTION_SECRET: ${{ secrets.PIMCORE_ENCRYPTION_SECRET }}
       PIMCORE_INSTANCE_IDENTIFIER: ${{ secrets.PIMCORE_INSTANCE_IDENTIFIER }}
       PIMCORE_PRODUCT_KEY: ${{ secrets.PIMCORE_PRODUCT_KEY }}
+      PIMCORE_MINOR: ${{ matrix.pimcore }}
     steps:
+      - name: Require functional test credentials for releases
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          for key in PIMCORE_ENCRYPTION_SECRET PIMCORE_INSTANCE_IDENTIFIER PIMCORE_PRODUCT_KEY; do
+            if [[ -z "${!key:-}" ]]; then
+              echo "::error::Missing repository secret $key. Release requires functional tests."
+              exit 1
+            fi
+          done
       # runner.* is not available in a job's env, only in steps
       - name: App directory
         run: echo "APP_DIR=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
@@ -90,13 +120,14 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
-          key: composer-${{ matrix.php }}-${{ github.run_id }}
+          key: composer-${{ matrix.php }}-${{ matrix.pimcore }}-${{ github.run_id }}
           restore-keys: composer-${{ matrix.php }}-
       - name: Test app
         run: bundle/tests/ci/setup-app.sh
+      # Without the test app's development tools (--no-dev): what an installation of the bundle gets.
       - name: Known vulnerabilities of the dependencies (ADR-0020)
         working-directory: ${{ env.APP_DIR }}
-        run: composer audit --no-interaction --abandoned=report
+        run: composer audit --no-dev --no-interaction --abandoned=report
       - name: Code style
         working-directory: ${{ env.APP_DIR }}
         run: vendor/bin/php-cs-fixer check --config="$GITHUB_WORKSPACE/bundle/.php-cs-fixer.dist.php" --diff

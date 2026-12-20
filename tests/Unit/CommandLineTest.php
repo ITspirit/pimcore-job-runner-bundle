@@ -41,6 +41,18 @@ final class CommandLineTest extends TestCase
         );
     }
 
+    public function testFixedParametersAreAppliedBeforeValuesAreResolved(): void
+    {
+        $overrides = ['limit' => ['value' => '99', 'fixed' => true], 'env-name' => ['fixed' => true], 'tag' => ['value' => ['d']], 'gone' => ['value' => 'x', 'fixed' => true]];
+
+        // a fixed value replaces the given one, fixed without value removes it, a default (not fixed) does nothing here;
+        // fixed parameters the command no longer has are ignored
+        self::assertSame(
+            ['source' => 'x', 'limit' => '99'],
+            CommandLine::withFixed(self::PARAMETERS, $overrides, ['source' => 'x', 'limit' => '1', 'env-name' => 'prod']),
+        );
+    }
+
     public function testEmptyValuesAndFalseFlagsAreNotPassed(): void
     {
         self::assertSame(['--', 'x'], CommandLine::build(self::PARAMETERS, [], ['source' => 'x', 'limit' => '', 'dry-run' => false, 'tag' => []]));

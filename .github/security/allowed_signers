@@ -1,0 +1,6 @@
+# Who may sign release tags (ADR-0024): <e-mail> namespaces="git" <public key> [comment]
+# One line per key; a new key is added here before it signs a release. Keys that are no longer
+# trusted go to revoked_keys (and stay here until their last release is no longer supported, with
+# valid-before="YYYYMMDD" if they were retired without being compromised).
+# The release workflow reads this file from the default branch, never from the tag it verifies.
+mf@spconsult.gmbh namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1Qw5zp1mOTMeHMGBALGlr5EeEp7YLypre58s3mYVwl Michael Frank | SP Consult GmbH | Code Signing

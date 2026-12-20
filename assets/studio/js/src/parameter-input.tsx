@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { useTranslation } from '@pimcore/studio-ui-bundle/app'
 import { Button, Checkbox, DatePicker, Input, InputNumber, Select, useMessage } from '@pimcore/studio-ui-bundle/components'
 import { SelectionType, useElementSelector } from '@pimcore/studio-ui-bundle/modules/element'
-import { API, REQUEST_HEADERS, type Parameter, useErrorText } from './shared'
+import { API, ApiError, REQUEST_HEADERS, type Parameter, useErrorText } from './shared'
 
 /** definition: the job the start form is for (uploads belong to it); none in the job editor (default values). */
 type Props = { parameter: Parameter, value: unknown, onChange: (value: unknown) => void, definition?: string }
@@ -42,21 +42,23 @@ const ElementInput: React.FC<Props> = ({ parameter, value, onChange }) => {
 }
 
 /** Upload of a file; the value is the token the server returned. */
-const FileInput: React.FC<Props> = ({ value, onChange, definition }) => {
+const FileInput: React.FC<Props> = ({ parameter, value, onChange, definition }) => {
   const { t } = useTranslation()
   const message = useMessage()
   const errorText = useErrorText()
   const [uploading, setUploading] = useState(false)
+  const types = parameter.input?.fileTypes ?? []
+  const accept = types.length === 0 ? undefined : types.map((type) => `.${type}`).join(',')
   const upload = (file?: File): void => {
     if (file === undefined) return
     const body = new FormData()
     body.append('file', file)
     setUploading(true)
-    const query = definition === undefined || definition === '' ? '' : `?definition=${encodeURIComponent(definition)}`
+    const query = definition === undefined || definition === '' ? '' : `?definition=${encodeURIComponent(definition)}&parameter=${encodeURIComponent(parameter.name)}`
     fetch(`${API}/uploads${query}`, { method: 'POST', credentials: 'same-origin', headers: REQUEST_HEADERS, body })
       .then(async (response) => {
-        const data = await response.json() as { token?: string, message?: string }
-        if (!response.ok || data.token === undefined) throw new Error(data.message ?? `HTTP ${response.status}`)
+        const data = await response.json() as { token?: string, message?: string, params?: Record<string, string> }
+        if (!response.ok || data.token === undefined) throw new ApiError(data.message ?? `HTTP ${response.status}`, data.params)
         onChange(data.token)
       })
       .catch((e: Error) => { void message.error(errorText(e)) })
@@ -64,7 +66,7 @@ const FileInput: React.FC<Props> = ({ value, onChange, definition }) => {
   }
   return (
     <div style={ { display: 'flex', gap: 8, alignItems: 'center' } }>
-      <input disabled={ uploading } onChange={ (e) => { upload(e.target.files?.[0]) } } type="file" />
+      <input accept={ accept } disabled={ uploading } onChange={ (e) => { upload(e.target.files?.[0]) } } type="file" />
       { text(value) !== '' && <span>{ t('job-runner.uploaded', { name: text(value).split('/').pop() ?? '' }) }</span> }
     </div>
   )

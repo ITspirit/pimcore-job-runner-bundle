@@ -53,7 +53,7 @@ final class JobDefinitionTest extends TestCase
     {
         $definition = JobDefinition::fromArray('abc', ['name' => ' Import ', 'command' => ' app:import ', 'arguments' => ' --all ', 'unknown' => 1]);
 
-        self::assertSame(['id' => 'abc', 'name' => 'Import', 'command' => 'app:import', 'arguments' => '--all', 'description' => '', 'parameters' => [], 'presets' => [], 'inputClass' => '', 'schedule' => JobDefinition::NO_SCHEDULE, 'maxParallel' => 1, 'timeout' => 0, 'loggers' => JobDefinition::DEFAULT_LOGGERS, 'access' => JobDefinition::NO_ACCESS_LIMIT, 'readOnly' => false, 'context' => JobDefinition::NO_CONTEXT, 'next' => [], 'group' => '', 'shortcut' => false, 'selection' => JobDefinition::NO_SELECTION, 'active' => true, 'cleanup' => JobDefinition::DEFAULT_CLEANUP], $definition->toArray());
+        self::assertSame(['id' => 'abc', 'name' => 'Import', 'command' => 'app:import', 'arguments' => '--all', 'description' => '', 'parameters' => [], 'presets' => [], 'inputClass' => '', 'schedule' => JobDefinition::NO_SCHEDULE, 'maxParallel' => 1, 'timeout' => 0, 'loggers' => JobDefinition::DEFAULT_LOGGERS, 'access' => JobDefinition::NO_ACCESS_LIMIT, 'readOnly' => false, 'context' => JobDefinition::NO_CONTEXT, 'next' => [], 'group' => '', 'shortcut' => false, 'selection' => JobDefinition::NO_SELECTION, 'active' => true, 'cleanup' => JobDefinition::DEFAULT_CLEANUP, 'accessUnresolved' => JobDefinition::NO_ACCESS_LIMIT], $definition->toArray());
     }
 
     public function testScheduleLimitsAndNotificationAreNormalized(): void
@@ -72,7 +72,9 @@ final class JobDefinitionTest extends TestCase
         self::assertSame(['limit' => 1], $definition->presetValues('Small'));
         self::assertSame([], $definition->presetValues('missing'));
         self::assertSame(['view' => [], 'execute' => []], $definition->access);
-        self::assertSame(['view' => [7], 'execute' => [1, 2]], JobDefinition::fromArray('x', ['access' => ['view' => ['7', 'x'], 'execute' => [1, 2, 2]]])->access);
+        $named = JobDefinition::fromArray('x', ['access' => ['view' => ['7', 'x'], 'execute' => [1, 2, 2]]]);
+        self::assertSame(['view' => [7], 'execute' => [1, 2]], $named->access);
+        self::assertSame(['view' => ['x'], 'execute' => []], $named->accessUnresolved, 'a name is no id - and not "nobody listed" either');
         self::assertSame(
             [['job' => 'b', 'when' => 'success', 'passValues' => true], ['job' => 'c', 'when' => 'error', 'passValues' => false]],
             JobDefinition::fromArray('x', ['next' => [['job' => ' b ', 'when' => 'nonsense', 'passValues' => 1], ['job' => 'c', 'when' => 'error'], ['job' => ''], 'x']])->next,
@@ -131,5 +133,40 @@ final class JobDefinitionTest extends TestCase
         self::assertSame(['b'], array_column($definition->followUps('finished'), 'job'));
         self::assertSame(['b', 'c'], array_column($definition->followUps('failed'), 'job'));
         self::assertSame([], $definition->followUps('cancelled'));
+    }
+
+    public function testAnAccessValueOfTheWrongShapeIsAnErrorAndNeverMeansEveryone(): void
+    {
+        foreach ([null, [], ['view' => []], ['execute' => ['editors', 7, '8']], ['view' => ['#12'], 'execute' => []]] as $valid) {
+            self::assertNull(JobDefinition::accessError($valid), json_encode($valid) ?: '');
+        }
+        $invalid = [
+            'a plain value' => 'editors',
+            'a list' => ['editors'],
+            'a misspelt key' => ['execut' => ['editors']],
+            'a plain value as list' => ['execute' => 'editors'],
+            'a map as list' => ['execute' => ['a' => 'editors']],
+            'an empty name' => ['view' => [' ']],
+            'a nested value' => ['view' => [['editors']]],
+            'a boolean' => ['view' => [true]],
+        ];
+        foreach ($invalid as $what => $access) {
+            self::assertNotNull(JobDefinition::accessError($access), $what);
+            // whoever reads it anyway (stored data): locked, not open
+            $definition = JobDefinition::fromArray('x', ['name' => 'x', 'command' => 'app:x', 'access' => $access]);
+            self::assertSame(JobDefinition::NO_ACCESS_LIMIT, $definition->access, $what);
+            self::assertSame(['view' => [JobDefinition::INVALID_ACCESS], 'execute' => [JobDefinition::INVALID_ACCESS]], $definition->accessUnresolved, $what);
+            self::assertTrue($definition->hasUnresolvedAccess(), $what);
+        }
+        self::assertStringContainsString('"execut"', (string) JobDefinition::accessError(['execut' => ['editors']]));
+        self::assertNull(JobDefinition::accessError(['execute' => [7, '8']], idsOnly: true));
+        self::assertNotNull(JobDefinition::accessError(['execute' => ['editors']], idsOnly: true));
+    }
+
+    public function testKeysADefinitionDoesNotHaveAreFound(): void
+    {
+        self::assertSame([], JobDefinition::unknownKeys(JobDefinition::fromArray('x', ['name' => 'x', 'command' => 'app:x'])->toArray()));
+        self::assertSame([], JobDefinition::unknownKeys(['name' => 'x', 'notify' => []]));
+        self::assertSame(['acess', 'activ'], JobDefinition::unknownKeys(['name' => 'x', 'acess' => [], 'activ' => false]));
     }
 }

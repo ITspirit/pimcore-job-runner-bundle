@@ -66,12 +66,23 @@ final class MaintenanceTask implements TaskInterface
             }
         });
         $this->safely('late reports', function (): void {
-            foreach ($this->runs->unreported(time() - 86400) as $id) {
+            // by the end of the run, not its start: a run of several days is reported like any other (ADR-0026)
+            foreach ($this->runs->unreported(time() - RunRepository::REPORT_MAX_AGE) as $id) {
                 $this->notifier->notify($id);
+            }
+            // begun several times and never finished: something in it kills the worker - said once, not tried forever
+            foreach ($this->runs->abandonedReports(time() - RunRepository::REPORT_MAX_AGE) as $id) {
+                $this->runs->abandonReport($id);
+                $missing = implode(', ', $this->runs->get($id)['reportFailed'] ?? []);
+                $this->log->append($id, 'The end of this run could not be reported completely'.('' === $missing ? ' (follow-up jobs, loggers)' : ': '.$missing).' - the report failed '.RunRepository::REPORT_ATTEMPTS.' times and is not tried again.', true);
+                $this->logger?->error('Job Runner: the end of run {run} could not be reported completely, giving up after {attempts} attempts.', ['run' => $id, 'attempts' => RunRepository::REPORT_ATTEMPTS]);
             }
         });
         $this->safely('clean-up', $this->cleanUp(...));
-        $this->safely('uploads', fn () => $this->files->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400));
+        $this->safely('uploads', function (): void {
+            $this->files->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400);
+            $this->runs->deleteUploadsBefore(time() - self::UPLOAD_DAYS * 86400);
+        });
     }
 
     private function cleanUp(): void

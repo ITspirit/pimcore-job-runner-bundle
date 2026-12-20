@@ -4,7 +4,7 @@ Define, start, schedule and monitor background jobs (Symfony console commands) f
 generated input forms, live progress, logs, result files, roles. A free (MIT) alternative to the
 classic Process Manager, built on Pimcore's Generic Execution Engine.
 
-**Status: 1.0.0 in preparation** - define jobs (console command, fixed arguments, start form
+**Status: 1.0.0-rc.1** - define jobs (console command, fixed arguments, start form
 generated from the command or a DataObject class as input, presets), start them, follow runs with
 progress, live log, warnings and result files, cancel them, run them again; schedules (cron),
 parallel run limit, timeout, watchdog, clean-up, loggers at the end of a run (Studio notification,
@@ -87,7 +87,9 @@ job_runner:
             loggers:
                 - { type: notification, starter: true }
                 - { type: email, states: [failed, finished_with_errors], to: [ops@example.com] }
-            access: { execute: [editors] }
+            # only the lists "view" and "execute", users/roles by name; anything else (a misspelt
+            # key here or anywhere in the definition, a plain value) is a configuration error
+            access: { view: [editors], execute: [finance_admins] }
             next: [{ job: publish-export, when: success, passValues: false }]
     # Besides console commands and job classes - offered as "shell:<name>", "webhook:<name>",
     # "message:<name>"; only what is configured here, a job cannot change it.
@@ -100,7 +102,14 @@ job_runner:
     # A run's log stops at this size (MB) with a line saying so, 0 = no limit. Default: 100
     max_log_size: 100
     # E-mail loggers may only send to these domains (empty = any). Default: []
+    # Checked when a job is saved and again before every mail.
     email_domains: ['example.com']
+    # Largest file (MB) for a file parameter, 0 = PHP's limits only. Default: 100
+    max_upload_size: 100
+    # Space (MB) all kept uploads may take, 0 = no limit. Default: 5000
+    uploads_total_size: 5000
+    # Registers the demo commands and the demo job class. Default: false
+    enable_demo_jobs: false
 ```
 
 A webhook logs its answer only with `log_response: true` (its first 2000 characters):
@@ -125,7 +134,10 @@ Without loggers the starter gets a Studio notification. The old `notify` setting
 as the same user, optionally with the run's values for parameters of the same name; what happened
 is in the ended run's log, the follow-up run links back to it (`previous`). A follow-up job starts
 only if the user who started the run may start it. Chains stop after 10 jobs in a row and after 100
-runs in all (a job may follow itself).
+runs in all (a job may follow itself). For each run one follow-up run is created, also if a worker
+dies while reporting the end - but a run can be repeated by a user, and a worker that dies in it
+leaves its work half done: **a follow-up job that writes to other systems (exports, orders, ERP)
+should be idempotent.**
 
 **Shell commands** run as own process like console commands (log, cancel, timeout; no start
 form). **Webhooks** send the configured request; the status is logged (the answer only with
@@ -134,9 +146,15 @@ class's `#[JobParameter]` attributes, constructor arguments of the same name - a
 run ends when the message is dispatched, its handler runs on its own transport.
 
 Jobs move between systems by **Export** (JSON, users/roles by name, input object by path) and
-**Import** (same id = replaced; names not found on the target system are left out and listed).
+**Import** (same id = replaced; recipients of loggers not found on the target system are left out
+and listed). An import whose **access lists** name users or roles that do not exist is refused -
+without them the job would be open to everyone. In `definitions` of the configuration such names
+keep limiting the job (only the entries that exist are admitted, with none only definers and
+admins; the log and the editor say what is missing) until they exist.
 
-`job-runner:demo` (`--seconds=5`, `--warn`, `--fail`) is a demo command for trying it out.
+`job-runner:demo` (`--seconds=5`, `--warn`, `--fail`) is a demo command for trying it out. The
+demos (`job-runner:demo`, `job-runner:demo-parameters`, `job-runner:demo-job`) are only registered
+with `job_runner.enable_demo_jobs: true` - not meant for production.
 
 ## How it works
 
@@ -185,6 +203,11 @@ protected function execute(InputInterface $input, OutputInterface $output): int
     return Command::SUCCESS;
 }
 ```
+
+`input()` is what the user entered (or the fields of the input object).
+`effectiveParameters()` is what the command really got - the same for commands and job classes:
+defaults and fixed values of the definition applied, elements as id, folders as path, uploads as
+path of the file.
 
 Outside the Job Runner (plain CLI) all `JobContext` calls do nothing.
 
@@ -312,18 +335,28 @@ final class TranslateProducts implements JobInterface
   (`message()`, `advance()`, ...), so long steps should report at least every few minutes. A webhook
   may wait as long as the job's timeout (an hour without one). A run no worker handled for 24 hours
   (queued behind others or between steps, message lost) fails too.
-- **Several hosts:** the parallel limit (`maxParallel`) and schedules count under a Symfony lock -
+- **Several hosts:** the parallel limit (`maxParallel`), schedules, chains of follow-up jobs and
+  the upload quota count under a Symfony lock -
   with workers on more than one host configure a shared lock store (`framework.lock`, e.g. Redis or
   the database).
 - **Updates:** after updating the bundle run its database migrations:
   `bin/console doctrine:migrations:migrate --prefix='Itspirit\JobRunnerBundle'` (1.0: the run index
-  table `job_runner_run`, filled from the existing runs). New installations get it from
+  table `job_runner_run`, filled from the existing runs, and the table of uploads). New installations get it from
   `pimcore:bundle:install`.
-- **Uploads** for file parameters are limited by PHP (`upload_max_filesize`, `post_max_size`) and
-  to 50 per user and day, and deleted after 30 days. An upload belongs to its uploader.
-- **Maintenance** deletes at most 2000 runs per call (the rest next time) and reports the end of
-  runs whose report was lost (e.g. a worker crashed right after the end) within a day. If the
-  watchdog fails a run whose command still runs on the same host, it stops that command.
+- **Uploads** for file parameters are limited by `max_upload_size` (and PHP's
+  `upload_max_filesize`, `post_max_size`), `uploads_total_size` for all of them and 50 per user
+  and day; they are deleted after 30 days. An upload belongs to its uploader. A field can restrict
+  the type: `#[JobParameter('file', type: JobParameter::FILE, fileTypes: ['csv', 'xlsx'])]`.
+  `var/job-runner` needs no execute permission for files and must be outside the document root
+  (it is, in a standard Pimcore project).
+- **Maintenance** deletes at most 2000 runs per call (the rest next time). It also finishes
+  reports of a run's end (Studio message, follow-up jobs, loggers) that were not completed -
+  because the worker died or a part failed, e.g. a mail server that was not reachable: what
+  succeeded is not repeated, what failed is tried again after 10 minutes, 3 attempts in all. A
+  mail may arrive twice if the worker died while sending it. The run shows in Studio what is
+  missing; after the last attempt its log says so. This holds for runs that ended within the last
+  30 days, however long they ran. If the watchdog fails a run whose command still runs on the same host, it stops that
+  command.
 - **Logs** stop at `max_log_size` (100 MB by default); lines are written whole.
 - **Logs and files** of runs deleted otherwise (e.g. by the engine's own clean-up) are removed by
   the maintenance task after a day.
@@ -340,7 +373,15 @@ final class TranslateProducts implements JobInterface
   fixed arguments, parameter overrides, loggers and access lists of a job.
 - Webhooks are logged as scheme, host and path (no credentials, no query string); headers and body
   are never logged, the answer only with `log_response`.
-- Users without `job_runner_define` see a run's command without its arguments.
+- Users without `job_runner_define` see a run's command without its arguments. The log names a
+  shell command by its configured name, never its command line.
+- **Starting a job is not a right on the elements it touches.** A job runs with the rights of the
+  worker. Elements and folders a user *enters* are checked against the user's permissions; what
+  the command or job class reads below them is not. Grant the right to start a job like the right
+  to see what it processes and writes to its log, or let the job ask:
+  `$job->starterMay($element)` (also `'publish'`, `'delete'`, ...) and `$job->starter()` in
+  `JobContext` - scheduled runs have no starter and act as the system. `starterMay()` is `false`
+  whenever it cannot decide: the starter was deleted or deactivated, or the run cannot be found.
 - Requests that change something (POST, PUT, DELETE) must send `X-Requested-With: XMLHttpRequest`
   (CSRF protection; Studio does). Scripts calling the API must send it, too.
 - `allowed_commands` matches command names, not aliases; `job-runner:start` is never allowed
@@ -349,8 +390,9 @@ final class TranslateProducts implements JobInterface
 - With `email_domains`, e-mail loggers cannot send run logs outside the organisation.
 - Personal data: runs store the starter's user id and the values entered; logs and result files
   may contain whatever the command writes. Clean-up (`keep_days`, the job's clean-up) deletes them.
-- Vulnerabilities: see [SECURITY.md](SECURITY.md) (reporting, supported versions). Releases carry
-  SBOMs (CycloneDX) and build provenance attestations.
+- Vulnerabilities: see [SECURITY.md](SECURITY.md) (reporting, support until 31 December 2029).
+  Releases are signed tags, verified before publishing; they carry SBOMs (CycloneDX), a VEX
+  document and build provenance attestations. SECURITY.md says how to verify a release.
 - The end of a run is published to the starter's own Studio Mercure topic only (run id, job id,
   state, owner - no output or values).
 
@@ -390,11 +432,22 @@ and 11.4) and locally with Docker:
 export PIMCORE_ENCRYPTION_SECRET=... PIMCORE_INSTANCE_IDENTIFIER=... PIMCORE_PRODUCT_KEY=...
 tests/ci/run-local.sh mariadb:11.4               # code style, phpstan, all tests
 tests/ci/run-local.sh mysql:8.4 --filter JobRunTest
+PIMCORE_MINOR=2026.4 tests/ci/run-local.sh mysql:8.4   # a certain minor version of Pimcore and Studio
 ```
 
 Without a product key only code style, phpstan and the unit tests can run - the CI skips the
-functional tests then (e.g. pull requests from forks). The Studio plugin is built with
-`npm ci && npm run build` in `assets/studio`; commit the archive in `build-dist/` it creates.
+functional tests then (e.g. pull requests from forks).
+
+The Studio plugin is built with `tools/build-plugin.sh` (Docker): in a pinned container and at a
+fixed path, because only then the archive is the same everywhere. Commit what it creates -
+`build-dist/` and `docs/security/studio-runtime-packages.json`; the CI rebuilds both and compares
+them byte for byte (`tools/build-plugin.sh --verify`, ADR-0024). `npm run build` in `assets/studio`
+is fine while developing, but its archive will not pass that check.
+
+The CI tests the PHP side with every supported Pimcore minor version. The plugin is built once,
+against the oldest supported Studio (`@pimcore/studio-ui-bundle` in `assets/studio/package.json`),
+and no test opens it in a browser: **before a release, open the Job Runner in the Studio of each
+supported minor version** (overview, starting a job with parameters, a run's log).
 
 ## License
 

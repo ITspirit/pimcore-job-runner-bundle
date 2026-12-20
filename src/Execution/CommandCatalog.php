@@ -224,6 +224,7 @@ final class CommandCatalog
             'pattern' => $attribute->pattern,
             'min' => $attribute->min,
             'max' => $attribute->max,
+            'fileTypes' => JobParameter::FILE === $attribute->type ? array_map(static fn (string $type) => strtolower(ltrim($type, '.')), $attribute->fileTypes) : [],
         ], static fn ($value) => null !== $value && [] !== $value);
     }
 

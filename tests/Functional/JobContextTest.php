@@ -11,6 +11,7 @@ use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Db;
 use Pimcore\Model\DataObject;
+use Pimcore\Model\User;
 use Pimcore\Test\KernelTestCase;
 
 /** What a command reports through JobContext ends up in its run (bundle ADR 0004). */
@@ -83,6 +84,31 @@ final class JobContextTest extends KernelTestCase
     }
 
     /** A new instance per test: the container's one keeps its state. */
+    public function testOnlyAKnownStarterOrTheSystemMayTouchAnElement(): void
+    {
+        $element = DataObject::getById(1) ?? self::fail('No root object');
+        $job = $this->context();
+        self::assertTrue($job->starterMay($element), 'outside a run nobody started it through the Job Runner');
+
+        putenv(JobContext::RUN_ID_VARIABLE.'='.$this->run);
+        self::assertTrue($this->context()->starterMay($element), 'a run of the system');
+
+        $user = User::create(['parentId' => 0, 'name' => 'job-context-test', 'active' => true, 'admin' => true]);
+        try {
+            Db::get()->update('generic_execution_engine_job_run', ['ownerId' => $user->getId()], ['id' => $this->run]);
+            self::assertTrue($this->context()->starterMay($element), 'an active user who may');
+            $user->setActive(false)->save();
+            self::assertFalse($this->context()->starterMay($element), 'a deactivated user');
+        } finally {
+            $user->delete();
+        }
+        self::assertFalse($this->context()->starterMay($element), 'a deleted user');
+        Db::get()->update('generic_execution_engine_job_run', ['ownerId' => null], ['id' => $this->run]);
+        self::assertFalse($this->context()->starterMay($element), 'a run without an owner');
+        putenv(JobContext::RUN_ID_VARIABLE.'=999999999');
+        self::assertFalse($this->context()->starterMay($element), 'a run that cannot be found');
+    }
+
     private function context(): JobContext
     {
         return new JobContext($this->service(RunRepository::class), $this->service(RunLog::class), $this->service(RunFiles::class));

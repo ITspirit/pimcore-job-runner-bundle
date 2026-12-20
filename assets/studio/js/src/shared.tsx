@@ -59,6 +59,8 @@ export interface Definition {
   timeout: number
   loggers: Logger[]
   access: Access
+  /** Names of the access lists (configured jobs) that are no user or role on this system. */
+  accessUnresolved?: { view: string[], execute: string[] }
   readOnly: boolean
   context: Context
   next: FollowUp[]
@@ -119,6 +121,8 @@ export interface ParameterField {
   elementType?: 'object' | 'asset' | 'document'
   classes?: string[]
   pattern?: string
+  /** file: allowed file name extensions (none = any) */
+  fileTypes?: string[]
   min?: number
   max?: number
 }
@@ -147,6 +151,7 @@ export interface Run {
   progress: { total: number, done: number } | null
   message: string | null
   warnings: string[]
+  reportFailed: string[] | null
   warningCount: number
   artifacts: Artifact[]
   log?: string

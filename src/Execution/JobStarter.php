@@ -87,8 +87,13 @@ final class JobStarter
             }
             $values[$definition->context['parameter']] = $element->getId();
         }
+        // One order for all kinds of jobs (ADR-0022): the values that apply (defaults, given, fixed ones of the definition) -
+        // checked and resolved (elements, folders, uploads) - normalized. Only the result reaches the command, job class or action.
         // Elements and folders the starter gave must be visible to them (not checked for the definition's own values and starts without a user).
-        $resolved = $this->resolve($parameters, [...$defaults, ...$values], null === $userId ? null : User::getById($userId), array_keys($values));
+        $applying = CommandLine::withFixed($parameters, $definition->parameters, [...$defaults, ...$values]);
+        $given = array_values(array_filter(array_keys($values), static fn ($name) => !($definition->parameters[$name]['fixed'] ?? false)));
+        $resolved = $this->resolve($parameters, $applying, null === $userId ? null : User::getById($userId), $given);
+        $effective = CommandLine::values($parameters, [], $resolved);
         $type = $this->commands->type($definition->command);
         if (null !== $selection) {
             if ('job' !== $type || [] === $selection || [] !== array_filter($selection, static fn (Concrete $object) => !$definition->offersSelection($object))) {
@@ -96,11 +101,11 @@ final class JobStarter
             }
             $selection = array_map(static fn (Concrete $object) => new ElementDescriptor('object', (int) $object->getId()), $selection);
         }
-        $arguments = 'command' === $type ? [...$definition->argumentList(), ...CommandLine::build($parameters, $definition->parameters, $resolved)] : [];
+        $arguments = 'command' === $type ? [...$definition->argumentList(), ...CommandLine::build($parameters, [], $resolved)] : [];
         [$steps, $elements, $total] = match ($type) {
             'command', 'shell' => [[new JobStep('run_command', RunCommandMessage::class, '', ['command' => $definition->command, 'arguments' => $arguments])], [], null],
-            'job' => $this->jobSteps($definition->command, $this->commands->job($definition->command) ?? throw new \LogicException('Job class is gone'), CommandLine::values($parameters, $definition->parameters, $resolved), $selection),
-            default => [[new JobStep('run_action', RunActionMessage::class, '', ['action' => $definition->command, 'values' => CommandLine::values($parameters, $definition->parameters, $resolved)])], [], null],
+            'job' => $this->jobSteps($definition->command, $this->commands->job($definition->command) ?? throw new \LogicException('Job class is gone'), $effective, $selection),
+            default => [[new JobStep('run_action', RunActionMessage::class, '', ['action' => $definition->command, 'values' => $effective])], [], null],
         };
 
         // Counting and starting under a lock: parallel starts must not both pass the limit.
@@ -119,9 +124,12 @@ final class JobStarter
                 'chainDepth' => null === $previousRun ? 0 : 1 + (int) ($previous['chainDepth'] ?? 0),
                 // first run of a chain of follow-up jobs (ADR-0019)
                 'chain' => null === $previousRun ? null : (int) ($previous['chain'] ?? $previousRun),
+                // stored with the run in the statement that creates it: what tells a resumed report that
+                // this follow-up job was started, even if this process dies before the next line (ADR-0026)
+                'previous' => $previousRun,
             ];
             $run = $this->agent->startJobExecution(new Job($definition->name, $steps, $elements, $environment), $userId ?? self::SYSTEM_USER, self::EXECUTION_CONTEXT);
-            $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain']);
+            $this->runs->register($run->getId(), $definition->id, $userId ?? self::SYSTEM_USER, time(), $environment['chain'], $previousRun);
             // Merged, not set: the worker may already have started the step.
             $this->runs->mergeContext($run->getId(), array_filter([
                 'definition' => $definition->id,
@@ -130,6 +138,8 @@ final class JobStarter
                 'arguments' => $arguments,
                 'progress' => null === $total ? null : ['total' => $total],
                 'values' => null === $snapshot ? $values : null,
+                // what the command, job class or action really got (JobContext::effectiveParameters())
+                'effective' => $effective,
                 'input' => $snapshot,
                 'timeout' => $definition->timeout ?: null,
                 'scheduled' => $scheduled ?: null,
@@ -210,7 +220,7 @@ final class JobStarter
                     JobParameter::ELEMENT => $this->element($input, $value, $name, $checkFor)->getId(),
                     JobParameter::FOLDER => $this->folder($input, $value, $name, $checkFor),
                     // an upload the starter gave must be their own (ADR-0019)
-                    JobParameter::FILE => $this->files->uploadPath((string) $value, null === $checkFor ? null : (int) $checkFor->getId()) ?? throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]),
+                    JobParameter::FILE => $this->upload($input, (string) $value, $name, $checkFor),
                     default => $value,
                 };
             }
@@ -218,6 +228,21 @@ final class JobStarter
         }
 
         return $values;
+    }
+
+    /**
+     * Path of the upload: the starter's own (ADR-0019) and of a type the parameter allows (ADR-0023).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function upload(array $input, string $token, string $name, ?User $user): string
+    {
+        $path = $this->files->uploadPath($token, $user?->getId());
+        if (null === $path || !RunFiles::hasType($path, $input['fileTypes'] ?? [])) {
+            throw new InvalidInput('job-runner.error.parameter-invalid', ['name' => $name]);
+        }
+
+        return $path;
     }
 
     /** @param array<string, mixed> $input */

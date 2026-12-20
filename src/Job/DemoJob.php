@@ -47,6 +47,12 @@ final class DemoJob implements JobInterface
         if ('' === (string) $object->getKey()) {
             throw new \RuntimeException('no key');
         }
+        // The right to start the job is not the right to see every object below the folder.
+        if (!$job->starterMay($object)) {
+            $job->warning(\sprintf('Object %d skipped: not visible to the user who started the job.', $object->getId()));
+
+            return;
+        }
         $job->log(\sprintf('Object %d: %s', $object->getId(), $object->getRealFullPath()));
     }
 

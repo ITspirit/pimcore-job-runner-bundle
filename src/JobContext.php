@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Itspirit\JobRunnerBundle;
 
+use Itspirit\JobRunnerBundle\Execution\JobStarter;
 use Itspirit\JobRunnerBundle\Run\RunFiles;
 use Itspirit\JobRunnerBundle\Run\RunLog;
 use Itspirit\JobRunnerBundle\Run\RunRepository;
 use Pimcore\Model\DataObject\Concrete;
 use Pimcore\Model\Element\ElementInterface;
 use Pimcore\Model\Element\Service as ElementService;
+use Pimcore\Model\User;
 
 /**
  * For commands started by the Job Runner: input, progress, messages,
@@ -114,6 +116,62 @@ final class JobContext
         $context = $this->context();
 
         return $context['input']['values'] ?? $context['values'] ?? [];
+    }
+
+    /**
+     * The parameters as they reached the command, job class or action - the
+     * same for all of them: defaults and fixed values of the definition
+     * applied, elements as id, folders as path, uploads as path of the file,
+     * normalized like on the command line (flags true, lists as lists; what
+     * was not given is missing). input() is what the user entered.
+     *
+     * @return array<string, bool|string|list<string>>
+     */
+    public function effectiveParameters(): array
+    {
+        return $this->boundValues ?? $this->context()['effective'] ?? [];
+    }
+
+    /** The user who started the run; null for scheduled runs, console starts without --user and outside a run. */
+    public function starter(): ?User
+    {
+        $id = null === $this->runId() ? null : ($this->runs->get($this->runId())['ownerId'] ?? null);
+
+        return null === $id || $id <= 0 ? null : User::getById($id);
+    }
+
+    /**
+     * Whether the starter of the run has the permission on the element. The
+     * right to start a job says nothing about the elements it touches: a job
+     * that should respect the starter's element permissions asks here (ADR-0022).
+     *
+     * - outside a run (a command called on the console): true - nobody started it through the Job Runner
+     * - a run of the system (schedule, console start without --user: owner 0): true
+     * - a run of a user: whether that user is active and has the permission
+     * - anything else - the run or its owner cannot be found, the user was deleted: false (ADR-0025)
+     */
+    public function starterMay(ElementInterface $element, string $permission = 'view'): bool
+    {
+        if (null === $this->runId()) {
+            return true;
+        }
+        $ownerId = $this->runs->get($this->runId())['ownerId'] ?? null;
+        if (null === $ownerId || $ownerId < 0) {
+            return false;
+        }
+        if (JobStarter::SYSTEM_USER === $ownerId) {
+            return true;
+        }
+        // Read from the database, not from Pimcore's runtime cache: a worker lives long, and a user
+        // deactivated since it started must not pass as active.
+        try {
+            $starter = new User();
+            $starter->getDao()->getById($ownerId);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return $starter->isActive() && $element->isAllowed($permission, $starter);
     }
 
     /** The input object itself (current state), null without one. */

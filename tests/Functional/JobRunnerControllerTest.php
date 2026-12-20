@@ -28,6 +28,8 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
 use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 
@@ -204,6 +206,82 @@ final class JobRunnerControllerTest extends KernelTestCase
         (new JobDefinitionRepository())->delete('imported-test');
     }
 
+    public function testAccessListsWithUnknownUsersOrRolesNeverOpenAJobToEveryone(): void
+    {
+        $role = PimcoreUser\Role::create(['parentId' => 0, 'name' => self::JOB_NAME.'-role']); // not the name of a user: names are looked up as user first
+        // configured jobs: the names that do not exist (yet) stay a limit, the others keep working
+        $configured = [
+            'configured-test' => ['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'access' => ['execute' => ['no-such-role']]],
+            'configured-test-2' => ['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'access' => ['execute' => ['no-such-role', self::JOB_NAME.'-role']]],
+            'configured-test-3' => ['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'access' => ['view' => ['no-such-role']]],
+        ];
+        $definer = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], configured: $configured);
+        $seen = array_column($this->json($definer->definitions())['definitions'], null, 'id');
+        self::assertSame(['view' => [], 'execute' => ['no-such-role']], $seen['configured-test']['accessUnresolved']);
+        self::assertSame(['view' => [], 'execute' => [(int) $role->getId()]], $seen['configured-test-2']['access']);
+        self::assertSame(['view' => [], 'execute' => [self::JOB_NAME.'-role', 'no-such-role']], $this->json($definer->exportDefinition('configured-test-2'))['access']); // existing ones first
+
+        $outsider = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2', configured: $configured);
+        self::assertSame([], array_intersect(array_keys($configured), array_column($this->json($outsider->definitions())['definitions'], 'id')));
+        foreach (array_keys($configured) as $id) {
+            try {
+                $outsider->start(new Request(), $id);
+                self::fail('Started '.$id.' without access');
+            } catch (AccessDeniedHttpException|NotFoundHttpException) {
+            }
+        }
+        $member = $this->controller([Installer::VIEW, Installer::EXECUTE], roles: [(int) $role->getId()], name: self::JOB_NAME.'-2', configured: $configured);
+        $forMember = array_column($this->json($member->definitions())['definitions'], null, 'id');
+        self::assertSame(['configured-test-2'], array_values(array_intersect(array_keys($configured), array_keys($forMember))));
+        self::assertTrue($forMember['configured-test-2']['canExecute']);
+        self::assertSame(JobDefinition::NO_ACCESS_LIMIT, $forMember['configured-test-2']['accessUnresolved']);
+
+        // import: refused as a whole, nothing is saved
+        $refused = $definer->importDefinitions($this->request([
+            ['id' => 'imported-test', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo'],
+            ['id' => 'imported-test-2', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'access' => ['execute' => ['no-such-role', self::JOB_NAME.'-role'], 'view' => [999999]]],
+        ]));
+        self::assertSame(400, $refused->getStatusCode());
+        self::assertSame(['message' => 'job-runner.error.import-access-unknown', 'params' => ['names' => '#999999, no-such-role']], $this->json($refused));
+        self::assertNull((new JobDefinitionRepository())->get('imported-test'));
+        self::assertNull((new JobDefinitionRepository())->get('imported-test-2'));
+
+        // access lists of the wrong shape and misspelt keys: refused, not read as "no limit" (ADR-0025)
+        foreach ([['access' => ['execut' => [self::JOB_NAME.'-role']]], ['access' => self::JOB_NAME.'-role'], ['access' => ['execute' => self::JOB_NAME.'-role']]] as $malformed) {
+            try {
+                $definer->importDefinitions($this->request(['id' => 'imported-test', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo'] + $malformed));
+                self::fail('Imported '.json_encode($malformed));
+            } catch (BadRequestHttpException $e) {
+                self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+            }
+            try {
+                $definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo'] + $malformed));
+                self::fail('Saved '.json_encode($malformed));
+            } catch (BadRequestHttpException $e) {
+                self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+            }
+        }
+        try {
+            $definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'access' => ['execute' => [self::JOB_NAME.'-role']]]));
+            self::fail('Saved an access list of names: Studio sends ids');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.access-invalid', $e->getMessage());
+        }
+        $misspelt = $definer->importDefinitions($this->request(['id' => 'imported-test', 'name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'acess' => ['execute' => [self::JOB_NAME.'-role']]]));
+        self::assertSame(['message' => 'job-runner.error.import-keys-unknown', 'params' => ['names' => 'acess']], $this->json($misspelt));
+        self::assertNull((new JobDefinitionRepository())->get('imported-test'));
+
+        // a user or role deleted later: the list keeps limiting the job, the export keeps the entry
+        $leaving = PimcoreUser::create(['parentId' => 0, 'name' => self::JOB_NAME.'-3', 'active' => true]);
+        $leavingId = (int) $leaving->getId();
+        $id = $this->json($definer->saveDefinition($this->request(['name' => self::JOB_NAME, 'command' => 'job-runner:demo', 'maxParallel' => 0, 'access' => ['execute' => [$leavingId]]])))['id'];
+        $leaving->delete();
+        self::assertNotContains($id, array_column($this->json($outsider->definitions())['definitions'], 'id'));
+        $export = $this->json($definer->exportDefinition($id));
+        self::assertSame(['view' => [], 'execute' => ['#'.$leavingId]], $export['access']);
+        self::assertSame(400, $definer->importDefinitions($this->request(['id' => 'imported-test'] + $export))->getStatusCode());
+    }
+
     public function testContextJobsUploadsAndStartingForAnElement(): void
     {
         $controller = $this->controller([Installer::VIEW, Installer::EXECUTE, Installer::DEFINE], admin: true);
@@ -257,6 +335,30 @@ final class JobRunnerControllerTest extends KernelTestCase
             }
         }
         $token = $this->json($upload($uploader, $withFile))['token'];
+
+        // limits: type of the field, size of a file, space of all uploads (ADR-0023)
+        $typed = function (JobRunnerController $controller, string $name, string $content = 'x') use ($withFile): JsonResponse {
+            $file = (string) tempnam(sys_get_temp_dir(), 'job-runner-upload');
+            file_put_contents($file, $content);
+            $request = new Request(['definition' => $withFile, 'parameter' => 'file']);
+            $request->files->set('file', new UploadedFile($file, $name, null, null, true));
+
+            return $controller->upload($request);
+        };
+        self::assertSame(['message' => 'job-runner.error.upload-type', 'params' => ['types' => 'csv, txt']], $this->json($typed($uploader, 'script.php')));
+        self::assertSame(['message' => 'job-runner.error.upload-type', 'params' => ['types' => 'csv, txt']], $this->json($typed($uploader, 'list.csv.exe')));
+        $small = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2', maxUploadBytes: 3);
+        self::assertSame('job-runner.error.upload-too-large', $this->json($typed($small, 'list.csv', 'four'))['message']);
+        self::assertArrayHasKey('token', $this->json($typed($small, 'list.csv', 'abc')));
+        $used = \Pimcore::getContainer()->get(RunRepository::class)->uploadBytes();
+        $full = $this->controller([Installer::VIEW, Installer::EXECUTE], name: self::JOB_NAME.'-2', uploadsTotalBytes: $used + 1);
+        try {
+            $typed($full, 'list.csv', 'ab');
+            self::fail('Upload beyond the space for uploads accepted');
+        } catch (BadRequestHttpException $e) {
+            self::assertSame('job-runner.error.upload-space', $e->getMessage());
+        }
+        self::assertArrayHasKey('token', $this->json($typed($full, 'list.csv', 'a')));
 
         self::assertIsInt($this->json($uploader->start($this->request(['values' => ['file' => $token]]), $withFile))['run']);
         $other = $definer->start($this->request(['values' => ['file' => $token]]), $withFile); // someone else's upload
@@ -395,7 +497,7 @@ final class JobRunnerControllerTest extends KernelTestCase
      * @param array<string, array<string, mixed>> $configured  definitions of the configuration
      * @param list<string>                        $logChannels
      */
-    private function controller(array $permissions, bool $admin = false, array $roles = [], string $name = self::JOB_NAME, array $configured = [], array $logChannels = []): JobRunnerController
+    private function controller(array $permissions, bool $admin = false, array $roles = [], string $name = self::JOB_NAME, array $configured = [], array $logChannels = [], int $maxUploadBytes = 0, int $uploadsTotalBytes = 0): JobRunnerController
     {
         $pimcoreUser = PimcoreUser::getByName($name) ?? PimcoreUser::create(['parentId' => 0, 'name' => $name, 'active' => true, 'admin' => $admin]);
         $pimcoreUser->setPermissions($permissions);
@@ -418,6 +520,9 @@ final class JobRunnerControllerTest extends KernelTestCase
             $service(RunFiles::class),
             (new \ReflectionProperty(JobStarter::class, 'agent'))->getValue($starter),
             $logChannels,
+            locks: new LockFactory(new InMemoryStore()),
+            maxUploadBytes: $maxUploadBytes,
+            uploadsTotalBytes: $uploadsTotalBytes,
         );
         $controller->setContainer($container);
 
@@ -449,7 +554,12 @@ final class JobRunnerControllerTest extends KernelTestCase
         DataObject::getByPath(self::SELECTION_FOLDER)?->delete();
         PimcoreUser::getByName(self::JOB_NAME)?->delete();
         PimcoreUser::getByName(self::JOB_NAME.'-2')?->delete();
+        PimcoreUser::getByName(self::JOB_NAME.'-3')?->delete();
+        Db::get()->executeStatement('DELETE FROM job_runner_upload');
+        (new JobDefinitionRepository())->delete('imported-test');
+        (new JobDefinitionRepository())->delete('imported-test-2');
         PimcoreUser\Role::getByName(self::JOB_NAME)?->delete();
+        PimcoreUser\Role::getByName(self::JOB_NAME.'-role')?->delete();
         Db::get()->executeStatement("DELETE FROM generic_execution_engine_job_run WHERE executionContext = 'job_runner' AND JSON_UNQUOTE(JSON_EXTRACT(context, '$.definition')) = 'configured-test'");
         $this->user = null;
     }

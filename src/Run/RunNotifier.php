@@ -63,6 +63,7 @@ final class RunNotifier
         private readonly JobRunRepositoryInterface $jobRuns,
         private readonly UserTopicServiceInterface $userTopics,
         private readonly ?LoggerInterface $applicationLogger = null,
+        private readonly EmailRecipientPolicy $emails = new EmailRecipientPolicy(),
     ) {
     }
 
@@ -70,17 +71,29 @@ final class RunNotifier
      * Reports the end of the run once. Nothing here throws: each part (Studio
      * message, follow-up jobs, every logger) fails on its own and is logged -
      * a worker must not stop because of a report (ADR-0019).
+     *
+     * The report is taken, its parts are noted as they succeed, then it is
+     * marked complete. If the worker dies in between or a part fails (a mail
+     * server that is not reachable), the report stays open: the maintenance
+     * task takes it again and does the parts that are missing, up to
+     * RunRepository::REPORT_ATTEMPTS times (ADR-0023, ADR-0026). What failed
+     * is stored with the run ("reportFailed") and shown in Studio.
+     *
+     * A part runs at least once and, having succeeded, not again; a mail may
+     * be sent twice if the worker died while sending it. A follow-up job is
+     * created once per run - which is not "its command takes effect once":
+     * follow-up jobs that write elsewhere should be idempotent.
      */
     public function notify(int $runId): void
     {
         try {
-            if (!$this->runs->claimNotification($runId) || null === $run = $this->runs->get($runId)) {
+            if (null === ($done = $this->runs->claimReport($runId)) || null === $run = $this->runs->get($runId)) {
                 return;
             }
             if (null === $run['definition']) {
                 // Ended before the starter wrote the context (fast worker): what it needs is stored with the run.
                 $environment = $this->jobRuns->getJobRunById($runId)->getJob()?->getEnvironmentData() ?? [];
-                $this->runs->mergeContext($runId, array_intersect_key($environment, ['definition' => true, 'name' => true, 'chainDepth' => true, 'chain' => true]));
+                $this->runs->mergeContext($runId, array_filter(array_intersect_key($environment, ['definition' => true, 'name' => true, 'chainDepth' => true, 'chain' => true, 'previous' => true]), static fn ($value) => null !== $value));
                 $run = $this->runs->get($runId) ?? $run;
             }
         } catch (\Throwable $e) {
@@ -88,17 +101,17 @@ final class RunNotifier
 
             return;
         }
+        /** @var list<string> $failed parts that failed in this attempt */
+        $failed = [];
         // Only to the starter's own Studio topic (as Studio sends its own "job finished"); runs without a starter (schedule) send none.
         if ($run['ownerId'] > 0) {
-            try {
-                $this->publisher->publish($this->userTopics->getUserTopic($run['ownerId']), ['type' => self::RUN_ENDED, 'run' => $runId, 'definition' => $run['definition'], 'state' => $run['state'], 'owner' => $run['ownerId']]);
-            } catch (\Throwable $e) {
-                $this->failed('the Studio message', $runId, $e);
-            }
+            $this->part($runId, $done, $failed, 'studio', 'Studio message', fn () => $this->publisher->publish($this->userTopics->getUserTopic($run['ownerId']), ['type' => self::RUN_ENDED, 'run' => $runId, 'definition' => $run['definition'], 'state' => $run['state'], 'owner' => $run['ownerId']]));
         }
+        // Not noted as a whole: each follow-up job is started once (FollowUpStarter asks whether the run started it already).
         try {
             $this->followUps->start($run);
         } catch (\Throwable $e) {
+            $failed[] = 'follow-up jobs';
             $this->failed('the follow-up jobs', $runId, $e);
         }
 
@@ -108,30 +121,80 @@ final class RunNotifier
             $maxLevel = $this->maxLevel($run, $entries);
         } catch (\Throwable $e) {
             $this->failed('the loggers', $runId, $e);
+            $this->complete($runId, $run, [...$failed, 'loggers']);
 
             return;
         }
-        foreach ($loggers as $logger) {
+        foreach ($loggers as $index => $logger) {
             if (!JobDefinition::triggers($logger, (string) $run['state'], $maxLevel)) {
                 continue;
             }
             $level = array_search($logger['level'], JobDefinition::LOG_LEVELS, true);
             $passed = \array_slice(array_values(array_filter($entries, static fn (array $entry) => array_search($entry['level'], JobDefinition::LOG_LEVELS, true) >= $level)), -self::MAX_ENTRIES);
-            try {
-                match ($logger['type']) {
-                    'notification' => $this->notification($run, $logger),
-                    'email' => $this->mail($run, $logger, $passed),
-                    'console' => $this->consoleLog($run, $passed),
-                    'application_logger' => $this->applicationLog($run, $passed),
-                    'monolog' => $this->channelLog($run, $logger, $passed),
-                    default => null,
-                };
-            } catch (\Throwable $e) {
-                $this->logger->warning('Job Runner: logger {type} of run {run} failed: {error}', ['type' => $logger['type'], 'run' => $runId, 'error' => $e->getMessage()]);
-            }
+            $this->part($runId, $done, $failed, 'logger'.$index, 'logger '.$logger['type'], fn () => match ($logger['type']) {
+                'notification' => $this->notification($run, $logger),
+                'email' => $this->mail($run, $logger, $passed),
+                'console' => $this->consoleLog($run, $passed),
+                'application_logger' => $this->applicationLog($run, $passed),
+                'monolog' => $this->channelLog($run, $logger, $passed),
+                default => null,
+            });
             if (JobDefinition::stops($logger, (string) $run['state'])) {
                 break;
             }
+        }
+        $this->complete($runId, $run, $failed);
+    }
+
+    /**
+     * One part of the report: skipped if an earlier attempt did it, noted when
+     * it succeeded. A part that failed is not noted - it is tried again with
+     * the next attempt (ADR-0026) - and named in $failed.
+     *
+     * @param list<string> $done
+     * @param list<string> $failed
+     */
+    private function part(int $runId, array $done, array &$failed, string $key, string $what, callable $do): void
+    {
+        if (\in_array($key, $done, true)) {
+            return;
+        }
+        try {
+            $do();
+        } catch (\Throwable $e) {
+            $failed[] = $what;
+            $this->failed($what, $runId, $e);
+
+            return;
+        }
+        try {
+            $this->runs->reportPartDone($runId, $key);
+        } catch (\Throwable $e) {
+            $this->failed('noting '.$what, $runId, $e);
+        }
+    }
+
+    /**
+     * Marks the report complete if no part failed. Otherwise it stays open for
+     * the next attempt, and the run says what is missing.
+     *
+     * @param array<string, mixed> $run
+     * @param list<string>         $failed
+     */
+    private function complete(int $runId, array $run, array $failed): void
+    {
+        try {
+            if ([] !== $failed) {
+                $this->runs->mergeContext($runId, ['reportFailed' => array_values(array_unique($failed))]);
+
+                return;
+            }
+            if (null !== $run['reportFailed']) {
+                $this->runs->mergeContext($runId, ['reportFailed' => null]); // an earlier attempt failed, this one did the rest
+            }
+            $this->runs->reportDone($runId);
+        } catch (\Throwable $e) {
+            $this->failed('completing the report', $runId, $e);
         }
     }
 
@@ -316,7 +379,13 @@ final class RunNotifier
      */
     private function mail(array $run, array $logger, array $entries): void
     {
-        if ([] === ($logger['to'] ?? [])) {
+        // Checked again here: the check when saving never saw configured or older definitions (ADR-0022).
+        [$to, $refused] = $this->emails->split(array_values(array_map('strval', $logger['to'] ?? [])));
+        if ([] !== $refused) {
+            $this->logger->error('Job Runner: run {run} is not reported by e-mail to {refused}: not an address of job_runner.email_domains.', ['run' => $run['id'], 'refused' => implode(', ', $refused)]);
+            $this->log->append((int) $run['id'], \sprintf('E-mail not sent to %d address(es): not allowed by job_runner.email_domains.', \count($refused)), true);
+        }
+        if ([] === $to) {
             return;
         }
         $replace = [
@@ -335,7 +404,7 @@ final class RunNotifier
             ."\n\n".$run['commandName']
             .([] === $entries ? '' : "\n\n--- Log ---\n".implode("\n", array_map(static fn (array $entry) => $entry['time'].' '.('info' === $entry['level'] ? '' : strtoupper($entry['level']).' ').$entry['text'], $entries)));
         $mail = new Mail();
-        $mail->to(...$logger['to']);
+        $mail->to(...$to);
         $mail->subject($subject);
         $mail->text($body);
         $mail->send();

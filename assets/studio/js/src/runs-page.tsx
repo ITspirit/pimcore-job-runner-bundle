@@ -181,6 +181,9 @@ const RunDetail: React.FC<{ id: number, canCancel: (run: Run) => boolean, canSta
         </div>
       ) }
       { run.error !== null && <Alert message={ run.error } showIcon style={ { marginBottom: 8 } } type="error" /> }
+      { run.reportFailed !== null && run.reportFailed.length > 0 && (
+        <Alert message={ t('job-runner.report-failed', { parts: run.reportFailed.join(', ') }) } showIcon style={ { marginBottom: 8 } } type="warning" />
+      ) }
       { run.warningCount > 0 && (
         <Alert
           description={ (
