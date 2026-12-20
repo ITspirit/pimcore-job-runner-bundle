@@ -23,12 +23,12 @@ jobs:
     name: Studio plugin
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Type check and build in the pinned container, from scratch: the committed archive and the list
       # of bundled packages must be, byte for byte, what the sources give (ADR-0024).
       - name: Plugin archive (build-dist) is what the sources build
         run: tools/build-plugin.sh --verify
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Known vulnerabilities - none of severity high in what is bundled or provided at runtime
@@ -103,10 +103,10 @@ jobs:
       # runner.* is not available in a job's env, only in steps
       - name: App directory
         run: echo "APP_DIR=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: bundle
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: bcmath, exif, gd, intl, mysqli, pdo_mysql, sodium, zip
@@ -117,7 +117,7 @@ jobs:
           db='${{ matrix.db }}'
           case "$db" in mariadb:*) v="mariadb-${db#mariadb:}.0" ;; *) v="${db#mysql:}.0" ;; esac
           echo "DB_SERVER_VERSION=$v" >> "$GITHUB_ENV"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/composer
           key: composer-${{ matrix.php }}-${{ matrix.pimcore }}-${{ github.run_id }}

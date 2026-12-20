@@ -37,7 +37,7 @@ jobs:
       commit: ${{ steps.verify.outputs.commit }}
     steps:
       - name: Trust base (default branch)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: trust
@@ -45,7 +45,7 @@ jobs:
       # With the token of this job (read only) kept for the fetch below: the repository may be private.
       # Nothing of the tagged sources is executed in this job.
       - name: Tagged sources
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src
           fetch-depth: 0
@@ -82,7 +82,7 @@ jobs:
     env:
       COMMIT: ${{ needs.verify.outputs.commit }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
@@ -90,7 +90,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$COMMIT"
       - name: Plugin archive - rebuilt, must be the committed one
         run: tools/build-plugin.sh --verify
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Vulnerabilities assessed, bundled packages listed
@@ -108,7 +108,7 @@ jobs:
           (cd assets/studio && npm sbom --sbom-format=cyclonedx > ../../release/job-runner-studio-build.cdx.json)
           node tools/release-vex.mjs "$version" "$(git show -s --format=%cI HEAD)" > release/job-runner-bundle.openvex.json
           cp build-dist/*.zip release/
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: bcmath, exif, gd, intl, pdo_mysql, sodium, zip
