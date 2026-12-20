@@ -4,7 +4,7 @@ Define, start, schedule and monitor background jobs (Symfony console commands) f
 generated input forms, live progress, logs, result files, roles. A free (MIT) alternative to the
 classic Process Manager, built on Pimcore's Generic Execution Engine.
 
-**Status: 1.0.0 in preparation** - define jobs (console command, fixed arguments, start form
+**Status: 1.0.0-rc.1** - define jobs (console command, fixed arguments, start form
 generated from the command or a DataObject class as input, presets), start them, follow runs with
 progress, live log, warnings and result files, cancel them, run them again; schedules (cron),
 parallel run limit, timeout, watchdog, clean-up, loggers at the end of a run (Studio notification,

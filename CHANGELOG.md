@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - unreleased
+## 1.0.0-rc.1 - released 2026-12-20
 
 First release: jobs from console commands and job classes, start forms from the command's input
 definition and `#[JobParameter]` attributes, presets and input objects, schedules, parallel limits,
