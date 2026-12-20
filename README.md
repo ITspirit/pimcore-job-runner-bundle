@@ -438,11 +438,12 @@ PIMCORE_MINOR=2026.4 tests/ci/run-local.sh mysql:8.4   # a certain minor version
 Without a product key only code style, phpstan and the unit tests can run - the CI skips the
 functional tests then (e.g. pull requests from forks).
 
-The Studio plugin is built with `tools/build-plugin.sh` (Docker): in a pinned container and at a
-fixed path, because only then the archive is the same everywhere. Commit what it creates -
-`build-dist/` and `docs/security/studio-runtime-packages.json`; the CI rebuilds both and compares
-them byte for byte (`tools/build-plugin.sh --verify`, ADR-0024). `npm run build` in `assets/studio`
-is fine while developing, but its archive will not pass that check.
+Build the Studio plugin with `tools/build-plugin.sh` (requires Docker and unzip). It uses a pinned
+container and a fixed path for reproducible archives. Commit `build-dist/`,
+`docs/security/studio-runtime-packages.json`, `THIRD_PARTY_LICENSES.md` and
+`THIRD_PARTY_NOTICES.txt`. CI rebuilds and compares these files byte for byte with
+`tools/build-plugin.sh --verify` (ADR-0024). Use `npm run build` in `assets/studio` for local
+development only.
 
 The CI tests the PHP side with every supported Pimcore minor version. The plugin is built once,
 against the oldest supported Studio (`@pimcore/studio-ui-bundle` in `assets/studio/package.json`),
@@ -452,3 +453,6 @@ supported minor version** (overview, starting a job with parameters, a run's log
 ## License
 
 MIT, see [LICENSE](LICENSE). © SP Consult GmbH
+
+See [third-party licenses](THIRD_PARTY_LICENSES.md) and [full notices](THIRD_PARTY_NOTICES.txt)
+for the Studio plugin.

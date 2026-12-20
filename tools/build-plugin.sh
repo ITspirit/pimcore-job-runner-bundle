@@ -8,7 +8,7 @@
 #   tools/build-plugin.sh --verify   build from scratch and fail unless the result is, byte for
 #                                    byte, what is committed (CI, release)
 #
-# Needs Docker. NODE_IMAGE overrides the image (then the result is not comparable).
+# Needs Docker and unzip. NODE_IMAGE overrides the image (then the result is not comparable).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,10 +18,11 @@ VERIFY=0
 [ "${1:-}" = "--verify" ] && VERIFY=1
 
 cd "$ROOT"
+outputs=(build-dist docs/security/studio-runtime-packages.json THIRD_PARTY_LICENSES.md THIRD_PARTY_NOTICES.txt)
 sums() { (cd build-dist && sha256sum -- *.zip 2>/dev/null || true); }
 if [ "$VERIFY" = 1 ]; then
-  [ -z "$(git status --porcelain -- build-dist docs/security/studio-runtime-packages.json)" ] \
-    || { echo "build-dist or the runtime package list has uncommitted changes" >&2; exit 1; }
+  [ -z "$(git status --porcelain -- "${outputs[@]}")" ] \
+    || { echo "The plugin archive, runtime list or license notices have uncommitted changes" >&2; exit 1; }
   COMMITTED="$(sums)"
   [ -n "$COMMITTED" ] || { echo "No committed plugin archive in build-dist" >&2; exit 1; }
 fi
@@ -33,14 +34,19 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_update_notifie
   -v "$ROOT":/b -w /b/assets/studio "$NODE_IMAGE" \
   bash -c 'npm ci --no-audit --no-fund && npm run check-types && npm run build'
 
+for file in LICENSE THIRD_PARTY_NOTICES.txt; do
+  unzip -p build-dist/*.zip "*/$file" | cmp - "$file" \
+    || { echo "Missing or inconsistent $file in the plugin archive" >&2; exit 1; }
+done
+
 if [ "$VERIFY" = 1 ]; then
   BUILT="$(sums)"
-  if [ "$COMMITTED" != "$BUILT" ] || [ -n "$(git status --porcelain -- build-dist docs/security/studio-runtime-packages.json)" ]; then
+  if [ "$COMMITTED" != "$BUILT" ] || [ -n "$(git status --porcelain -- "${outputs[@]}")" ]; then
     echo "The committed plugin archive is not what the sources build:" >&2
     echo "committed: $COMMITTED" >&2
     echo "built:     $BUILT" >&2
-    git status --short -- build-dist docs/security/studio-runtime-packages.json >&2
-    echo "Run tools/build-plugin.sh and commit build-dist and docs/security/studio-runtime-packages.json." >&2
+    git status --short -- "${outputs[@]}" >&2
+    echo "Run tools/build-plugin.sh and commit the archive, runtime list and license notices." >&2
     exit 1
   fi
   echo "Plugin archive verified: $BUILT"

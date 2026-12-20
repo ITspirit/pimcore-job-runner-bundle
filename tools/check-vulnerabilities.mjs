@@ -9,7 +9,7 @@
 // - a statement says "not_affected / component_not_present" for a package whose code is in the
 //   plugin archive (docs/security/studio-runtime-packages.json),
 // - an advisory hits a package that is in the archive and is not stated "fixed" or "not_affected",
-// - THIRD_PARTY_LICENSES.md does not name a package that is in the archive.
+// - the generated license overview or notices omit a bundled package version.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,7 +43,9 @@ if (Object.keys(audit.vulnerabilities).length !== audit.metadata.vulnerabilities
   process.exit(1)
 }
 const vex = read('docs/security/vex.openvex.json')
-const runtime = new Set(read('docs/security/studio-runtime-packages.json').map((p) => p.name))
+const packages = read('docs/security/studio-runtime-packages.json')
+const runtime = new Set(packages.map((p) => p.name))
+const notices = fs.readFileSync(path.join(root, 'THIRD_PARTY_NOTICES.txt'), 'utf8')
 const licenses = fs.readFileSync(path.join(root, 'THIRD_PARTY_LICENSES.md'), 'utf8')
 const errors = []
 
@@ -78,8 +80,9 @@ for (const [id, names] of advisories) {
     errors.push(`${id}: ${inArchive.join(', ')} is in the plugin archive and the statement is "${statement.status}"`)
   }
 }
-for (const name of runtime) {
-  if (!licenses.includes(name)) errors.push(`THIRD_PARTY_LICENSES.md does not name ${name}, which is in the plugin archive`)
+for (const { name, version, license } of packages) {
+  if (!licenses.includes(`| ${name} | ${version} | ${license} |`)) errors.push(`Missing ${name}@${version} in THIRD_PARTY_LICENSES.md`)
+  if (!notices.includes(`=== ${name}@${version} (${license}) ===\n`)) errors.push(`Missing ${name}@${version} in THIRD_PARTY_NOTICES.txt`)
 }
 for (const id of statements.keys()) {
   if (!advisories.has(id)) console.log(`note: ${id} is stated in the VEX document but no longer reported by npm audit`)

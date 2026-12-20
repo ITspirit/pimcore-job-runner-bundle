@@ -10,6 +10,7 @@ import { getBuildGroupId } from '@pimcore/studio-ui-bundle/bundler/build-id'
 import path from 'path'
 import fs from 'fs'
 import packages from './package.json'
+import { writeNotices } from './third-party-notices'
 
 const name = 'job_runner'
 const buildId = getBuildGroupId(__dirname)
@@ -24,12 +25,11 @@ const assetPrefix = '/bundles/jobrunner/studio/build/' + buildId
  * this: some are provided by Studio at runtime, and build tools add runtime code of their own.
  * Outside assets/studio, whose files make the build id.
  */
-const runtimePackagesFile = path.resolve(__dirname, '..', '..', 'docs', 'security', 'studio-runtime-packages.json')
 const pluginRuntimePackages = (): RsbuildPlugin => ({
   name: 'job-runner:runtime-packages',
   setup (api) {
     api.onAfterBuild(({ stats }) => {
-      const packages = new Map<string, { name: string, version: string, license: string }>()
+      const directories = new Set<string>()
       const visit = (modules: Array<{ nameForCondition?: string, modules?: unknown[] }> = []): void => {
         for (const module of modules) {
           visit(module.modules as Array<{ nameForCondition?: string, modules?: unknown[] }> | undefined)
@@ -38,14 +38,11 @@ const pluginRuntimePackages = (): RsbuildPlugin => ({
           if (at === -1) continue
           const parts = file.slice(at + '/node_modules/'.length).split('/')
           const dir = path.join(file.slice(0, at), 'node_modules', ...(parts[0].startsWith('@') ? parts.slice(0, 2) : parts.slice(0, 1)))
-          const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name: string, version: string, license?: string }
-          packages.set(`${manifest.name}@${manifest.version}`, { name: manifest.name, version: manifest.version, license: manifest.license ?? '' })
+          directories.add(dir)
         }
       }
       visit(stats?.toJson({ all: false, modules: true, nestedModules: true }).modules)
-      const list = [...packages.values()].sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`))
-      fs.mkdirSync(path.dirname(runtimePackagesFile), { recursive: true })
-      fs.writeFileSync(runtimePackagesFile, JSON.stringify(list, null, 2) + '\n')
+      writeNotices(directories, buildPath)
     })
   }
 })
