@@ -108,7 +108,7 @@ jobs:
           (cd assets/studio && npm sbom --sbom-format=cyclonedx > ../../release/job-runner-studio-build.cdx.json)
           node tools/release-vex.mjs "$version" "$(git show -s --format=%cI HEAD)" > release/job-runner-bundle.openvex.json
           cp build-dist/*.zip release/
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: bcmath, exif, gd, intl, pdo_mysql, sodium, zip
