@@ -37,7 +37,7 @@ jobs:
       commit: ${{ steps.verify.outputs.commit }}
     steps:
       - name: Trust base (default branch)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: trust
@@ -45,7 +45,7 @@ jobs:
       # With the token of this job (read only) kept for the fetch below: the repository may be private.
       # Nothing of the tagged sources is executed in this job.
       - name: Tagged sources
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src
           fetch-depth: 0
@@ -82,7 +82,7 @@ jobs:
     env:
       COMMIT: ${{ needs.verify.outputs.commit }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false

@@ -23,7 +23,7 @@ jobs:
     name: Studio plugin
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Type check and build in the pinned container, from scratch: the committed archive and the list
       # of bundled packages must be, byte for byte, what the sources give (ADR-0024).
       - name: Plugin archive (build-dist) is what the sources build
@@ -103,7 +103,7 @@ jobs:
       # runner.* is not available in a job's env, only in steps
       - name: App directory
         run: echo "APP_DIR=$RUNNER_TEMP/app" >> "$GITHUB_ENV"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: bundle
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
