@@ -117,7 +117,7 @@ jobs:
           db='${{ matrix.db }}'
           case "$db" in mariadb:*) v="mariadb-${db#mariadb:}.0" ;; *) v="${db#mysql:}.0" ;; esac
           echo "DB_SERVER_VERSION=$v" >> "$GITHUB_ENV"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/composer
           key: composer-${{ matrix.php }}-${{ matrix.pimcore }}-${{ github.run_id }}
