@@ -108,15 +108,18 @@ files, which carry GitHub's timestamps and are recorded in a public transparency
 (`gh attestation verify`). A tag that claims a date before its key was retired but has no release
 and attestation from that time deserves no trust.
 
-### Repository settings the pipeline relies on
+### Repository settings required before the first release
 
-These protect the trust base and cannot be expressed in the repository itself:
+The project has one maintainer. The maintainer reviews changes to `.github/` and `tools/`
+and may approve their own release. Pull requests do not require independent approval or a
+Code Owner review.
 
-- Default branch: ruleset requiring pull requests with review, passing CI, no force pushes; code
-  owners for `.github/` and `tools/`.
-- Tags `v*`: ruleset restricting creation, update and deletion to maintainers.
-- Environment `release`: required reviewer, deployments restricted to tags `v*`.
-- Private vulnerability reporting, Dependabot alerts and security updates enabled.
+The maintainer must configure GitHub as follows before publishing a release.
+
+- Require pull requests and passing CI on the default branch. Block force pushes and deletion.
+- Restrict creation of `v*` tags to the release maintainer. Block updates and deletion.
+- Restrict the `release` environment to `v*` tags and require manual approval.
+- Enable private vulnerability reporting, Dependabot alerts and security updates.
 
 ## Dependencies
 

@@ -121,7 +121,7 @@ jobs:
           COMPOSER_ROOT_VERSION: ${{ github.ref_name }}
         run: |
           composer global config --no-plugins allow-plugins.cyclonedx/cyclonedx-php-composer true
-          composer global require --no-interaction cyclonedx/cyclonedx-php-composer
+          composer global require --no-interaction cyclonedx/cyclonedx-php-composer:7.0.0
           composer update --no-install --no-interaction --no-scripts --no-plugins
           composer CycloneDX:make-sbom --omit=dev --output-format=JSON --output-file=release/job-runner-bundle.cdx.json
       - name: Files of the release
