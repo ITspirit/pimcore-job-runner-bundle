@@ -1,12 +1,14 @@
 # Changelog
 
-## 1.0.0-rc.1 - Unreleased
+## [1.0.0-rc.1](https://github.com/ITspirit/pimcore-job-runner-bundle/releases/tag/v1.0.0-rc.1) - 2026-12-21
 
-First release: jobs from console commands and job classes, start forms from the command's input
-definition and `#[JobParameter]` attributes, presets and input objects, schedules, parallel limits,
-timeouts, watchdog and clean-up, loggers, follow-up jobs, shell/webhook/message executors, access per
-job, context menus and listing selections in Studio, a Job Runner menu, jobs as YAML and JSON
-export/import, starting from the console (`job-runner:start`). MySQL 8 and MariaDB 10.11+.
+The first release candidate supports jobs defined by console commands and job classes.
+It generates start forms from command input definitions and `#[JobParameter]` attributes.
+Jobs support presets, input objects, schedules, parallel limits, timeouts, a watchdog,
+clean-up, loggers, follow-up jobs, shell, webhook and message executors, and per-job access.
+Users can start jobs from the Job Runner menu, context menus and listing selections in Studio
+or from the console (`job-runner:start`). Jobs can be imported and exported as YAML and JSON.
+Supported databases include MySQL 8 and MariaDB 10.11+.
 See [docs/adr](docs/adr/README.md) for the decisions behind it.
 
 ### Security
