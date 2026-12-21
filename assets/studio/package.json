@@ -8,7 +8,7 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
-    "@pimcore/studio-ui-bundle": "2026.3.9",
+    "@pimcore/studio-ui-bundle": "2026.4.0",
     "cronstrue": "^3.67.0",
     "react": "18.3.x",
     "react-dom": "18.3.x"
