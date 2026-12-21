@@ -4,7 +4,9 @@ Define, start, schedule and monitor background jobs (Symfony console commands) f
 generated input forms, live progress, logs, result files, roles. A free (MIT) alternative to the
 classic Process Manager, built on Pimcore's Generic Execution Engine.
 
-**1.0.0-rc.1 is in preparation.**
+**[1.0.0-rc.1](https://github.com/ITspirit/pimcore-job-runner-bundle/releases/tag/v1.0.0-rc.1)**
+is the first release candidate. It is available for testing on
+[Packagist](https://packagist.org/packages/itspirit/pimcore-job-runner-bundle).
 
 Define jobs (console command, fixed arguments, start form
 generated from the command or a DataObject class as input, presets), start them, follow runs with
@@ -36,7 +38,8 @@ objects selected in a data object listing; follow-up jobs
 
 ## Installation
 
-Once the first release candidate is available on Packagist, install it with the exact version below.
+Run this command in your Pimcore project to install the release candidate without changing
+the minimum stability for other packages.
 
 ```bash
 composer require itspirit/pimcore-job-runner-bundle:1.0.0-rc.1
