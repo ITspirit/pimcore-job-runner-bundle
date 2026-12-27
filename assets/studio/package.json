@@ -11,7 +11,7 @@
     "@pimcore/studio-ui-bundle": "2026.3.9",
     "cronstrue": "^3.67.0",
     "react": "18.3.x",
-    "react-dom": "18.3.x"
+    "react-dom": "19.3.x"
   },
   "devDependencies": {
     "@module-federation/rsbuild-plugin": "^2.2.3",
